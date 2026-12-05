@@ -1,0 +1,82 @@
+VramOC + GpuOC — overclock / undervolt NVIDIA, sans rien installer
+(English version below)
+
+===============================================================================
+FRANÇAIS
+===============================================================================
+Au lancement de chaque programme : choisis le mode. La touche [L] change la langue (FR/EN), et le
+choix est mémorisé dans langue.txt.
+
+---------------------------------------------------------------- OcStatus (état actuel)
+Double-clic : indique si un OC VRAM / core est actif en ce moment, et si Afterburner applique un profil
+au démarrage de Windows. Lecture seule, sans droits admin. Le même état s'affiche en haut des menus
+de VramOC et GpuOC.
+
+---------------------------------------------------------------- VramOC (mémoire)
+La GDDR6 corrige ses erreurs (EDC). Trop overclockée, elle ne plante pas : le débit réel baisse ou
+des données finissent corrompues. VramOC mesure le débit réel et vérifie l'intégrité des données.
+  [1] Manuel : tu montes Memory Clock dans Afterburner, chaque palier est mesuré.
+  [2] Auto   : le programme monte tout seul, affine, confirme (5 à 10 min, admin), restaure
+               l'offset d'origine, puis propose de sauvegarder le résultat dans Afterburner.
+
+---------------------------------------------------------------- GpuOC (core GPU)
+Stress test CUDA : des calculs chaotiques où la moindre erreur change tout le résultat. Chaque
+lancement est comparé à une référence calculée au stock. La charge alterne entre « lourde » (tous
+les SM) et « légère » (1/4 des SM), pour tester le bas et le haut de la courbe tension/fréquence.
+  [1] Auto OVERCLOCK : monte l'offset core par paliers de +30, affine à +15, confirme pendant 90 s.
+                       Propose un « OC recommandé » (marge de −30) et un « OC max ».
+  [2] Auto UNDERVOLT : verrouille la fréquence stock en charge, puis monte l'offset. Le GPU atteint
+                       alors cette fréquence avec moins de tension, donc moins de conso et moins de
+                       chauffe. Ensuite, il monte la fréquence max tant que la conso reste sous le stock.
+                       Propose « UV économie » et « UV performance ».
+  [3] Manuel         : flèches haut/bas = offset ±15, PgUp/PgDn = ±60, flèches droite/gauche = fréquence
+                       max ±15, C = sans fréquence max. Le test tourne en continu, avec un tableau par réglage.
+  Avant le test : clique sur Reset dans Afterburner (sinon son OC ou sa courbe s'ajoute au test).
+  La tension affichée (~mV) est estimée d'après la courbe stock de ta carte, lue dans Afterburner.
+
+---------------------------------------------------------------- Sauvegarde dans MSI Afterburner
+À la fin d'un mode auto (ou du mode manuel de GpuOC) :
+  1. choisis le réglage (A, B...)
+  2. choisis le profil Afterburner (1 à 5) ; si le slot est occupé, une confirmation est demandée
+  3. choisis si le profil doit aussi s'appliquer au démarrage de Windows
+  Afterburner est alors fermé, le profil est écrit, puis Afterburner est relancé avec ce profil.
+  Une copie de l'ancien fichier est d'abord faite dans ce dossier (afterburner_backup_*.cfg).
+  Le programme vérifie ensuite ce qui est réellement appliqué :
+    - VramOC relit l'offset mémoire du driver et corrige l'unité si besoin ;
+    - GpuOC refait une courte mesure et compare les fréquences à celles du test.
+  GpuOC écrit une vraie courbe tension/fréquence, dans le même format qu'Afterburner (visible avec
+  Ctrl+F dans Afterburner).
+
+---------------------------------------------------------------- Sécurité
+  - Les réglages d'origine sont restaurés à la fin, et aussi avec Q, Ctrl+C ou la fermeture de la fenêtre.
+  - Si le PC plante en plein test, les fichiers *_a_restaurer.txt permettent de restaurer au
+    lancement suivant. Un redémarrage remet aussi le driver à zéro.
+  - Le test est court : joue 1 à 2 h avant de considérer un OC comme stable. En cas de crash en jeu,
+    baisse l'offset de 15 à 30 MHz.
+
+===============================================================================
+ENGLISH
+===============================================================================
+Pick a mode when each program starts. [L] switches the language (FR/EN); the choice is saved in
+langue.txt.
+
+VramOC (memory): measures real VRAM bandwidth and checks data integrity. Manual mode = you raise
+Memory Clock in Afterburner. Auto mode = steps up, fine-tunes, confirms (5-10 min, admin), restores
+the original offset, then offers to save the result to Afterburner.
+
+GpuOC (core): CUDA stress test where any compute error changes the result, checked on every launch.
+It alternates heavy (all SMs) and light (1/4 of the SMs) load.
+  [1] Auto OVERCLOCK : +30 steps, +15 fine tuning, 90 s confirmation; recommended (−30) and max results.
+  [2] Auto UNDERVOLT : locks the stock loaded clock and raises the offset, so the clock is reached at a
+                       lower voltage; then raises the clock while power stays below stock.
+  [3] Manual         : up/down arrows = offset ±15, PgUp/PgDn ±60, right/left arrows = max clock ±15,
+                       C = no max clock.
+  Click Reset in Afterburner before testing.
+
+Saving to Afterburner: pick a setting, a profile slot (1-5) and whether to apply it at Windows startup.
+Afterburner is closed, the profile is written (a backup is made first), and Afterburner is restarted
+with that profile. The program then checks what was really applied.
+Safety: original settings are restored at the end and on Q, Ctrl+C or closing the window; restore
+files handle crashes. This test is short: play for 1-2 h before calling an OC stable.
+
+Build: build.bat (uses the C# compiler that ships with Windows).

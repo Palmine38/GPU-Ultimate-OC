@@ -1,0 +1,14 @@
+*.exe
+*.csv
+*.cfg
+*_a_restaurer.txt
+gpuoc_resultat_*.txt
+vramoc_resultat_*.txt
+vramoc_result_*.txt
+ocapply_log.txt
+ocapply_demarrage.txt
+langue.txt
+bench_timespy.ps1
+Bench_TimeSpy.bat
+retour_normal.ps1
+Retour_Normal.bat
