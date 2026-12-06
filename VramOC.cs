@@ -1,4 +1,4 @@
-// VramOC - testeur de débit VRAM pour trouver la limite d'overclock mémoire (GDDR6/GDDR6X).
+﻿// VramOC - testeur de débit VRAM pour trouver la limite d'overclock mémoire (GDDR6/GDDR6X).
 // VramOC - VRAM bandwidth tester to find the memory overclock limit (GDDR6/GDDR6X).
 //
 // La GDDR6 corrige ses erreurs de transfert (EDC : CRC + retransmission) : trop overclockée, elle ne plante
@@ -192,6 +192,7 @@ namespace VramOC
 
             Console.WriteLine(T("Préparation : remplissage de la VRAM avec un motif aléatoire...", "Preparing: filling VRAM with a random pattern..."));
             AllocResources();
+            Steps.Mark("VRAM : CUDA + VRAM remplie / filled");
 
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
             string dir = AppDomain.CurrentDomain.BaseDirectory;
@@ -752,7 +753,7 @@ namespace VramOC
         static List<Row> Analyze()
         {
             var rows = new List<Row>();
-            double bestEff = 0, bestMed = 0;
+            double bestEff = 0, bestMed = 0, bestSe = 0;
             Row prev = null;
             foreach (var b in Buckets.Values)
             {
@@ -764,18 +765,22 @@ namespace VramOC
                 r.Enough = b.Samples.Count >= MinSamples;
                 if (prev != null && prev.Med > 0) r.Gain = (r.Med / prev.Med - 1) * 100;
                 r.Drop = bestEff > 0 ? (bestEff - r.Eff) / bestEff * 100 : 0;
+                // Marge de bruit : 2 erreurs-types (cette mesure + la meilleure). Si un autre programme utilise le GPU,
+                // les mesures sont dispersées (±σ de plusieurs %) et une petite baisse n'est pas une vraie régression.
+                double se = b.Samples.Count > 0 ? r.StdPct / Math.Sqrt(b.Samples.Count) : 0;
+                double noise = 2 * Math.Sqrt(se * se + bestSe * bestSe);
 
                 if (b.Errors > 0) { r.Verdict = T("DONNÉES CORROMPUES -> instable", "CORRUPTED DATA -> unstable"); r.Color = ConsoleColor.Red; r.Level = 3; }
                 else if (!r.Enough) { r.Verdict = T("mesure en cours ", "measuring ") + b.Samples.Count + "/" + MinSamples; r.Color = ConsoleColor.DarkGray; r.Level = -1; }
-                else if (bestMed > 0 && r.Med < bestMed * 0.997) { r.Verdict = T("RÉGRESSION -> trop haut", "REGRESSION -> too high"); r.Color = ConsoleColor.Red; r.Level = 3; }
-                else if (r.Drop > 2.0) { r.Verdict = T("gain très réduit -> EDC actif", "much smaller gain -> EDC active"); r.Color = ConsoleColor.Magenta; r.Level = 2; }
-                else if (r.Drop > 0.7) { r.Verdict = T("gain réduit -> EDC probable", "smaller gain -> EDC likely"); r.Color = ConsoleColor.Yellow; r.Level = 1; }
+                else if (bestMed > 0 && r.Med < bestMed * (1 - Math.Max(0.3, noise) / 100)) { r.Verdict = T("RÉGRESSION -> trop haut", "REGRESSION -> too high"); r.Color = ConsoleColor.Red; r.Level = 3; }
+                else if (r.Drop > 2.0 + noise) { r.Verdict = T("gain très réduit -> EDC actif", "much smaller gain -> EDC active"); r.Color = ConsoleColor.Magenta; r.Level = 2; }
+                else if (r.Drop > 0.7 + noise) { r.Verdict = T("gain réduit -> EDC probable", "smaller gain -> EDC likely"); r.Color = ConsoleColor.Yellow; r.Level = 1; }
                 else { r.Verdict = T("OK, gain linéaire", "OK, linear gain"); r.Color = ConsoleColor.Green; r.Level = 0; }
 
                 if (r.Enough)
                 {
                     bestEff = Math.Max(bestEff, r.Eff);
-                    bestMed = Math.Max(bestMed, r.Med);
+                    if (r.Med > bestMed) { bestMed = r.Med; bestSe = se; }
                     prev = r;
                 }
                 rows.Add(r);
@@ -863,6 +868,12 @@ namespace VramOC
             List<ConsoleColor> colors;
             var tl = TableLines(rows, out colors);
             for (int i = 0; i < tl.Count; i++) Con.L(tl[i], colors[i]);
+            var noisy = rows.Where(r => r.Enough && r.StdPct > 2.0).ToList();
+            if (noisy.Count > 0)
+                Con.L(string.Format(CultureInfo.InvariantCulture,
+                    T("Mesures bruitées (±{0:F1} %, normal < 1 %) : un autre programme utilise le GPU (vidéo, jeu, navigateur...). Ferme-le pour un résultat fiable.",
+                      "Noisy measurements (±{0:F1} %, normally < 1 %): another program is using the GPU (video, game, browser...). Close it for a reliable result."),
+                    noisy.Max(r => r.StdPct)), ConsoleColor.Yellow);
             Con.L("");
 
             if (AutoMode)

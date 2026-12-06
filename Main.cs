@@ -1,4 +1,4 @@
-// GpuOC - programme unique : overclock VRAM + overclock / undervolt du core NVIDIA, avec sauvegarde dans MSI Afterburner.
+﻿// GpuOC - programme unique : overclock VRAM + overclock / undervolt du core NVIDIA, avec sauvegarde dans MSI Afterburner.
 // GpuOC - single program: NVIDIA VRAM overclock + core overclock / undervolt, saved to MSI Afterburner.
 //
 // Ce fichier est le lanceur : menu, réglages (mode d'OC, langue), droits admin, garde-fou "une seule instance",
@@ -36,6 +36,7 @@ namespace OcTools
             CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
             Lang.Init(args);
+            Con.DisableQuickEdit();
 
             RunKind kind = RunKind.None;
             bool noPause = false, noElevate = false;
@@ -82,7 +83,9 @@ namespace OcTools
             int rc = 1;
             try
             {
+                Steps.Reset();
                 if (neutral) AbNeutral.Begin(device);
+                Steps.Mark("Test : début / start (" + kind + ")");
                 rc = Dispatch(kind, args);
             }
             finally

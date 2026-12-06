@@ -1,4 +1,4 @@
-// Common.cs — code partagé par VramOC et GpuOC.
+﻿// Common.cs — code partagé par VramOC et GpuOC.
 // CUDA driver API, NVML, langue FR/EN, console, droits admin, profils MSI Afterburner.
 // Shared code for VramOC and GpuOC: CUDA driver API, NVML, FR/EN language, console, admin, Afterburner profiles.
 
@@ -363,6 +363,22 @@ namespace OcTools
         [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint mode);
         [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint mode);
         static int vt = -1; // -1 = pas encore testé, 0 = non, 1 = séquences VT actives
+
+        // Un clic dans la fenêtre met la console en mode « Sélection » : Windows bloque alors tout affichage du programme,
+        // donc le test entier se fige jusqu'à une touche. On coupe ce mode (Édition rapide) pendant l'exécution.
+        public static void DisableQuickEdit()
+        {
+            try
+            {
+                IntPtr h = GetStdHandle(-10);
+                uint m;
+                if (!GetConsoleMode(h, out m)) return;
+                uint orig = m;
+                if (SetConsoleMode(h, (m & ~0x0040u) | 0x0080u)) // - ENABLE_QUICK_EDIT_MODE, + ENABLE_EXTENDED_FLAGS
+                    AppDomain.CurrentDomain.ProcessExit += (s, e) => { try { SetConsoleMode(h, orig); } catch { } };
+            }
+            catch { }
+        }
 
         // Efface l'écran ET l'historique de défilement : sinon, dans Windows Terminal, un menu plus haut que la fenêtre
         // laisse son début dans l'historique et il s'empile à chaque retour au menu.
@@ -907,6 +923,29 @@ namespace OcTools
     //   3. à la fin, ses réglages de démarrage sont réappliqués de la même façon ([Startup] d'Afterburner, puis
     //      ocapply_demarrage.txt ou à défaut les offsets d'avant), et Afterburner est relancé s'il était ouvert.
     // Si un nouveau profil vient d'être enregistré (SaveFlow), c'est lui qui reste appliqué.
+    // Chronométrage des étapes de démarrage/fin, dans gpuoc_etapes.txt (pour trouver ce qui est lent).
+    static class Steps
+    {
+        static readonly Stopwatch Sw = Stopwatch.StartNew();
+        static double last;
+        static string PathTxt { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "gpuoc_etapes.txt"); } }
+
+        public static void Reset()
+        {
+            Sw.Restart(); last = 0;
+            try { File.WriteAllText(PathTxt, "GpuOC " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\r\n"); } catch { }
+        }
+
+        // Renvoie la durée depuis l'étape précédente, en secondes.
+        public static double Mark(string what)
+        {
+            double now = Sw.Elapsed.TotalSeconds, d = now - last;
+            last = now;
+            try { File.AppendAllText(PathTxt, string.Format(CultureInfo.InvariantCulture, "{0,8:0.0} s  (+{1,6:0.0} s)  {2}\r\n", now, d, what)); } catch { }
+            return d;
+        }
+    }
+
     static class AbNeutral
     {
         static bool active, wasRunning, snapOk;
@@ -928,8 +967,10 @@ namespace OcTools
                         pciBus = Afterburner.PciBusFromId(Cu.Str(pb));
                 }
                 catch { }
+                Steps.Mark("Begin: CUDA bus");
                 prof = Afterburner.FindGpuProfile(pciBus);
                 RecoverPending();
+                Steps.Mark("Begin: profil trouvé / profile found");
                 if (prof == null) return;
                 var ini = Ini.Load(prof);
                 var stock = ini.Keys("Defaults").Where(k => k.Value.Length > 0).ToList();
@@ -942,6 +983,7 @@ namespace OcTools
                 Console.WriteLine(T("Désactivation des réglages MSI Afterburner pour le test (ils sont réappliqués à la fin)...",
                                     "Un-applying MSI Afterburner settings for the test (they are re-applied at the end)..."));
                 active = true;
+                var sw = Stopwatch.StartNew();
                 ApplyViaTempSlot(stock);
 
                 // Filet de sécurité : si Afterburner n'a rien appliqué, au moins les offsets globaux repartent de 0.
@@ -950,6 +992,8 @@ namespace OcTools
                 if (Nv.GetMemOffset(out mo, out mn, out mx) == 0 && mo != 0) Nv.SetMemOffset(0);
                 Nv.ResetGpuLockedClocks();
                 Nv.Shutdown();
+                Steps.Mark("Begin: offsets NVML remis à 0 / NVML offsets reset");
+                Con.Say(T("  terminé en ", "  done in ") + sw.Elapsed.TotalSeconds.ToString("0", CultureInfo.InvariantCulture) + " s", ConsoleColor.DarkGray);
             }
             catch (Exception ex)
             {
@@ -969,6 +1013,7 @@ namespace OcTools
                     Console.WriteLine(T("Afterburner garde le profil qui vient d'être enregistré.", "Afterburner keeps the profile that was just saved."));
                     return;
                 }
+                Steps.Mark("End: début / start");
                 Console.WriteLine(T("Réapplication de tes réglages de démarrage...", "Re-applying your startup settings..."));
                 var startup = Ini.Load(prof).Keys("Startup").Where(k => k.Value.Length > 0).ToList();
                 bool abHas = startup.Any(k => !k.Key.Equals("Format", StringComparison.OrdinalIgnoreCase));
@@ -981,6 +1026,7 @@ namespace OcTools
                 Nv.Shutdown();
 
                 if (wasRunning && !Afterburner.IsRunning) Afterburner.Start(0);
+                Steps.Mark("End: terminé / done");
                 Con.Say(T("Réglages d'avant le test réappliqués", "Pre-test settings re-applied") +
                         (abHas ? T(" (profil de démarrage Afterburner", " (Afterburner startup profile") + (File.Exists(OcApplyCfg) ? " + OcApply)" : ")") :
                          File.Exists(OcApplyCfg) ? " (OcApply)" : "") + ".", ConsoleColor.Green);
@@ -1017,16 +1063,22 @@ namespace OcTools
             bool markerCreated = !File.Exists(marker);
             try
             {
+                Console.Write(T("  fermeture d'Afterburner... ", "  closing Afterburner... "));
                 Afterburner.Stop();
+                Steps.Mark("TempSlot: Afterburner fermé / closed");
                 string sec = "Profile" + slot;
                 ini.RemoveSection(sec);
                 if (!keys.Any(k => k.Key.Equals("Format", StringComparison.OrdinalIgnoreCase))) ini.Set(sec, "Format", "2");
                 foreach (var kv in keys) ini.Set(sec, kv.Key, kv.Value);
                 ini.Save(prof);
                 if (markerCreated) File.WriteAllText(marker, "[Settings]\r\nProfileContents=1\r\n", Encoding.Default);
+                Console.Write(T("application du profil... ", "applying the profile... "));
                 Afterburner.Start(slot);
+                Steps.Mark("TempSlot: Afterburner lancé / started (-Profile" + slot + ")");
                 Thread.Sleep(6000);
                 Afterburner.Stop();
+                Steps.Mark("TempSlot: 6 s + fermeture / close");
+                Console.WriteLine("OK");
             }
             finally
             {

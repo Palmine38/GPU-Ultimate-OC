@@ -1,4 +1,4 @@
-// GpuOC - overclock & undervolt du core GPU NVIDIA, en auto ou en manuel, avec sauvegarde dans MSI Afterburner.
+﻿// GpuOC - overclock & undervolt du core GPU NVIDIA, en auto ou en manuel, avec sauvegarde dans MSI Afterburner.
 // GpuOC - NVIDIA GPU core overclock & undervolt, auto or manual, with saving to MSI Afterburner.
 //
 // Stress test : kernel CUDA (PTX écrit à la main) plein de FMA sur une suite chaotique x -> 1 - 1.99x².
@@ -195,6 +195,7 @@ namespace GpuOC
             try { TimerRes = timeBeginPeriod(1) == 0; } catch { }
             AllocResources();
             LoadStockCurve();
+            Steps.Mark("Core : CUDA + calibration");
 
             string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
             string dir = AppDomain.CurrentDomain.BaseDirectory;
