@@ -364,6 +364,20 @@ namespace OcTools
         [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint mode);
         static int vt = -1; // -1 = pas encore testé, 0 = non, 1 = séquences VT actives
 
+        [DllImport("kernel32.dll")] static extern IntPtr GetConsoleWindow();
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int cmd);
+
+        // Agrandit la fenêtre au lancement (plein écran fenêtré : le menu et les tableaux tiennent sans défiler).
+        public static void Maximize()
+        {
+            try
+            {
+                IntPtr w = GetConsoleWindow();
+                if (w != IntPtr.Zero && !Console.IsOutputRedirected) ShowWindow(w, 3); // SW_MAXIMIZE
+            }
+            catch { }
+        }
+
         // Un clic dans la fenêtre met la console en mode « Sélection » : Windows bloque alors tout affichage du programme,
         // donc le test entier se fige jusqu'à une touche. On coupe ce mode (Édition rapide) pendant l'exécution.
         public static void DisableQuickEdit()

@@ -37,6 +37,7 @@ namespace OcTools
             Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
             Lang.Init(args);
             Con.DisableQuickEdit();
+            Con.Maximize();
 
             RunKind kind = RunKind.None;
             bool noPause = false, noElevate = false;
