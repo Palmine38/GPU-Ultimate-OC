@@ -1,82 +1,153 @@
-VramOC + GpuOC — overclock / undervolt NVIDIA, sans rien installer
+GPU Ultimate OC (GpuOC) — overclock VRAM + core / undervolt NVIDIA, sans rien installer
 (English version below)
 
 ===============================================================================
 FRANÇAIS
 ===============================================================================
-Au lancement de chaque programme : choisis le mode. La touche [L] change la langue (FR/EN), et le
-choix est mémorisé dans langue.txt.
+Un seul programme, GpuOC.exe, pour la VRAM et le core. Au lancement, choisis le mode :
+
+  FULL AUTO (recommandé) : la VRAM d'abord, puis le core testé AVEC l'OC VRAM appliqué, et un seul
+  profil Afterburner qui contient les deux.
+    [1] OC VRAM + OVERCLOCK core      [2] OC VRAM + UNDERVOLT core
+  CORE SEUL :  [3] Auto overclock   [4] Auto undervolt   [5] Manuel
+  VRAM SEULE : [6] Auto             [7] Manuel
+  [S] Réglages : mode d'OC et langue (enregistrés dans settings.ini). [Q] Quitter.
+
+Pourquoi tester le core avec la VRAM OC ? L'OC mémoire prend une part du budget de puissance et charge
+le contrôleur mémoire : un core validé avec la VRAM au stock peut planter une fois les deux OC appliqués.
+
+---------------------------------------------------------------- Réglages : mode d'OC
+  Standard (jeux), par défaut :
+    Chaque palier commence par une charge lourde (tous les SM), qui sert à mesurer, puis passe à une
+    charge « jeu » plus longue :
+      - des rafales de travail de taille variable suivies de courtes pauses, comme les images d'un jeu
+        (60 à 240 images/s, GPU occupé de 45 à 95 % de chaque image) ;
+      - des changements de scène toutes les 1 à 2 s ;
+      - des pics brutaux : un creux de 250 à 450 ms (le GPU remonte au boost max), puis pleine charge
+        d'un coup ;
+      - des copies VRAM entre deux rafales, vérifiées sur le GPU ;
+      - un kernel qui mélange calcul flottant (FMA) et entier.
+    Pourquoi : Time Spy (3DMark) ou un jeu ne tiennent pas la puissance max en continu. Dans les creux, le
+    GPU monte sur les points hauts de sa courbe tension/fréquence ; à la rafale suivante, l'appel de courant
+    brutal fait chuter la tension. Un OC « stable » sous charge constante (FurMark) reste limité par la
+    puissance : il n'atteint jamais ces fréquences ni ces transitions, et peut donc planter dans Time Spy.
+    Le tableau affiche « MHz jeu » = fréquence crête atteinte pendant la charge jeu.
+  Stress test :
+    Charge constante seulement (l'ancien mode) : lourde, puis légère (1/4 des SM). L'OC trouvé est plus
+    haut, mais il peut être instable dans un jeu ou un benchmark à charge variable.
+
+---------------------------------------------------------------- Core (overclock / undervolt)
+Stress test CUDA : des calculs chaotiques où la moindre erreur change tout le résultat. Chaque
+lancement est comparé à une référence calculée au stock.
+  Auto OVERCLOCK : monte l'offset core par paliers de +30, affine à +15, puis confirme (90 s en Stress
+                   test, 120 s en Standard). Propose un « OC recommandé » (marge de −30) et un « OC max ».
+  Auto UNDERVOLT : verrouille la fréquence stock en charge, puis monte l'offset. Le GPU atteint alors
+                   cette fréquence avec moins de tension, donc moins de conso et moins de chauffe.
+                   Ensuite, il monte la fréquence max tant que la conso reste sous le stock.
+                   Propose « UV économie » et « UV + OC ».
+  Manuel         : flèches haut/bas = offset ±15, PgUp/PgDn = ±60, flèches droite/gauche = fréquence max
+                   ±15, C = sans fréquence max. Le test tourne en continu, avec un tableau par réglage.
+  La tension affichée (~mV) est estimée d'après la courbe stock de ta carte, lue dans Afterburner.
+
+---------------------------------------------------------------- VRAM (mémoire)
+La GDDR6 corrige ses erreurs (EDC). Trop overclockée, elle ne plante pas : le débit réel baisse ou
+des données finissent corrompues. Le test mesure le débit réel et vérifie l'intégrité des données.
+  Auto   : monte tout seul, affine, confirme (5 à 10 min), restaure l'offset d'origine, puis propose de
+           sauvegarder le résultat dans Afterburner.
+  Manuel : tu montes Memory Clock dans Afterburner, chaque palier est mesuré (sans droits admin).
 
 ---------------------------------------------------------------- OcStatus (état actuel)
 Double-clic : indique si un OC VRAM / core est actif en ce moment, et si Afterburner applique un profil
-au démarrage de Windows. Lecture seule, sans droits admin. Le même état s'affiche en haut des menus
-de VramOC et GpuOC.
-
----------------------------------------------------------------- VramOC (mémoire)
-La GDDR6 corrige ses erreurs (EDC). Trop overclockée, elle ne plante pas : le débit réel baisse ou
-des données finissent corrompues. VramOC mesure le débit réel et vérifie l'intégrité des données.
-  [1] Manuel : tu montes Memory Clock dans Afterburner, chaque palier est mesuré.
-  [2] Auto   : le programme monte tout seul, affine, confirme (5 à 10 min, admin), restaure
-               l'offset d'origine, puis propose de sauvegarder le résultat dans Afterburner.
-
----------------------------------------------------------------- GpuOC (core GPU)
-Stress test CUDA : des calculs chaotiques où la moindre erreur change tout le résultat. Chaque
-lancement est comparé à une référence calculée au stock. La charge alterne entre « lourde » (tous
-les SM) et « légère » (1/4 des SM), pour tester le bas et le haut de la courbe tension/fréquence.
-  [1] Auto OVERCLOCK : monte l'offset core par paliers de +30, affine à +15, confirme pendant 90 s.
-                       Propose un « OC recommandé » (marge de −30) et un « OC max ».
-  [2] Auto UNDERVOLT : verrouille la fréquence stock en charge, puis monte l'offset. Le GPU atteint
-                       alors cette fréquence avec moins de tension, donc moins de conso et moins de
-                       chauffe. Ensuite, il monte la fréquence max tant que la conso reste sous le stock.
-                       Propose « UV économie » et « UV performance ».
-  [3] Manuel         : flèches haut/bas = offset ±15, PgUp/PgDn = ±60, flèches droite/gauche = fréquence
-                       max ±15, C = sans fréquence max. Le test tourne en continu, avec un tableau par réglage.
-  Avant le test : clique sur Reset dans Afterburner (sinon son OC ou sa courbe s'ajoute au test).
-  La tension affichée (~mV) est estimée d'après la courbe stock de ta carte, lue dans Afterburner.
+au démarrage de Windows. Lecture seule, sans droits admin. Le même état s'affiche en haut du menu
+de GpuOC.
+  [T] Met OcStatus dans la zone de notification (tray). L'icône est un rond coupé en deux :
+      gauche = VRAM, droite = core. Vert = OC actif, gris = stock, orange = courbe Afterburner
+      probable, rouge = NVML indisponible. Survol = détail, clic droit = menu, double-clic = détails.
+      Une notification s'affiche si un OC s'active ou disparaît. Vérifie toutes les 5 s, < 1 Mo de RAM.
+      Sous Windows 11 la nouvelle icône est cachée dans « ^ » : glisse-la sur la barre des tâches.
+  [D] Démarrer avec Windows (oui/non) : lance l'icône tray à l'ouverture de session (aussi dans le menu).
 
 ---------------------------------------------------------------- Sauvegarde dans MSI Afterburner
-À la fin d'un mode auto (ou du mode manuel de GpuOC) :
+À la fin d'un mode auto (ou du mode manuel du core) :
   1. choisis le réglage (A, B...)
   2. choisis le profil Afterburner (1 à 5) ; si le slot est occupé, une confirmation est demandée
   3. choisis si le profil doit aussi s'appliquer au démarrage de Windows
   Afterburner est alors fermé, le profil est écrit, puis Afterburner est relancé avec ce profil.
   Une copie de l'ancien fichier est d'abord faite dans ce dossier (afterburner_backup_*.cfg).
   Le programme vérifie ensuite ce qui est réellement appliqué :
-    - VramOC relit l'offset mémoire du driver et corrige l'unité si besoin ;
-    - GpuOC refait une courte mesure et compare les fréquences à celles du test.
-  GpuOC écrit une vraie courbe tension/fréquence, dans le même format qu'Afterburner (visible avec
-  Ctrl+F dans Afterburner).
+    - VRAM : relit l'offset mémoire du driver et corrige l'unité si besoin ;
+    - core : refait une courte mesure et compare les fréquences à celles du test.
+  Le core est écrit comme une vraie courbe tension/fréquence, dans le même format qu'Afterburner
+  (visible avec Ctrl+F dans Afterburner). En Full auto, le même profil contient la VRAM et le core.
 
 ---------------------------------------------------------------- Sécurité
+  - Un seul test à la fois : un 2e GpuOC refuse de démarrer pendant un test, et OcApply refuse
+    d'appliquer quoi que ce soit (deux tests en même temps se marchent dessus).
   - Les réglages d'origine sont restaurés à la fin, et aussi avec Q, Ctrl+C ou la fermeture de la fenêtre.
   - Si le PC plante en plein test, les fichiers *_a_restaurer.txt permettent de restaurer au
     lancement suivant. Un redémarrage remet aussi le driver à zéro.
+  - Pas besoin de Reset dans Afterburner : au début du test, GpuOC ferme Afterburner et désapplique ses
+    réglages (offsets, courbe) en appliquant un profil stock dans un slot temporaire ; ton fichier de
+    profils est remis à l'identique juste après. À la fin, tes réglages de démarrage sont réappliqués
+    (profil de démarrage d'Afterburner, puis OcApply) et Afterburner est rouvert s'il était ouvert.
+    Si tu enregistres un nouveau profil à la fin du test, c'est lui qui reste appliqué.
+    (Le mode VRAM manuel, qui se règle dans Afterburner, n'y touche pas.)
   - Le test est court : joue 1 à 2 h avant de considérer un OC comme stable. En cas de crash en jeu,
     baisse l'offset de 15 à 30 MHz.
 
 ===============================================================================
 ENGLISH
 ===============================================================================
-Pick a mode when each program starts. [L] switches the language (FR/EN); the choice is saved in
-langue.txt.
+One program, GpuOC.exe, for both VRAM and core. Pick a mode when it starts:
 
-VramOC (memory): measures real VRAM bandwidth and checks data integrity. Manual mode = you raise
-Memory Clock in Afterburner. Auto mode = steps up, fine-tunes, confirms (5-10 min, admin), restores
-the original offset, then offers to save the result to Afterburner.
+  FULL AUTO (recommended): VRAM first, then the core tested WITH that VRAM OC applied, and one
+  Afterburner profile holding both.
+    [1] VRAM OC + core OVERCLOCK      [2] VRAM OC + core UNDERVOLT
+  CORE ONLY: [3] Auto overclock   [4] Auto undervolt   [5] Manual
+  VRAM ONLY: [6] Auto             [7] Manual
+  [S] Settings: OC mode and language (saved in settings.ini; English by default). [Q] Quit.
 
-GpuOC (core): CUDA stress test where any compute error changes the result, checked on every launch.
-It alternates heavy (all SMs) and light (1/4 of the SMs) load.
-  [1] Auto OVERCLOCK : +30 steps, +15 fine tuning, 90 s confirmation; recommended (−30) and max results.
-  [2] Auto UNDERVOLT : locks the stock loaded clock and raises the offset, so the clock is reached at a
-                       lower voltage; then raises the clock while power stays below stock.
-  [3] Manual         : up/down arrows = offset ±15, PgUp/PgDn ±60, right/left arrows = max clock ±15,
-                       C = no max clock.
-  Click Reset in Afterburner before testing.
+Why test the core with the VRAM OC? The memory OC uses part of the power budget and loads the memory
+controller: a core validated with stock VRAM can crash once both OCs are applied.
+
+OC mode:
+  Standard (gaming), the default: each step runs a heavy load (measurements), then a longer game-like
+  load: variable-size bursts with short gaps like game frames (60-240 fps, 45-95 % busy), scene changes
+  every 1-2 s, sudden full-load spikes after a 250-450 ms idle gap, VRAM copies checked on the GPU, and a
+  kernel mixing float (FMA) and integer math. Time Spy or a game doesn't hold full power all the time: in
+  the gaps the GPU climbs to the top of its voltage/frequency curve, then the next burst makes the
+  voltage drop. An OC "stable" under constant load (FurMark) stays power-limited and never sees those
+  clocks or transitions, so it can crash in Time Spy. "MHz game" = peak clock reached during the game load.
+  Stress test: constant load only (the previous mode). Finds a higher OC that may be unstable in games.
+
+Core: CUDA stress test where any compute error changes the result, checked on every launch.
+  Auto OVERCLOCK: +30 steps, +15 fine tuning, confirmation (90 s Stress test / 120 s Standard);
+                  recommended (−30) and max results.
+  Auto UNDERVOLT: locks the stock loaded clock and raises the offset, so the clock is reached at a lower
+                  voltage; then raises the clock while power stays below stock.
+  Manual        : up/down arrows = offset ±15, PgUp/PgDn ±60, right/left arrows = max clock ±15,
+                  C = no max clock.
+
+VRAM: measures real VRAM bandwidth and checks data integrity. Auto = steps up, fine-tunes, confirms
+(5-10 min), restores the original offset. Manual = you raise Memory Clock in Afterburner (no admin).
+
+OcStatus: shows whether a VRAM / core OC is active and what Afterburner applies at startup (read-only).
+[T] puts it in the notification area: a split circle, left = VRAM, right = core; green = OC active,
+grey = stock, orange = likely Afterburner curve, red = NVML unavailable. Hover = details, right-click =
+menu, double-click = details. Notifies when an OC turns on or off; checks every 5 s, < 1 MB of RAM.
+[D] Start with Windows (yes/no) launches the tray icon at logon.
 
 Saving to Afterburner: pick a setting, a profile slot (1-5) and whether to apply it at Windows startup.
 Afterburner is closed, the profile is written (a backup is made first), and Afterburner is restarted
-with that profile. The program then checks what was really applied.
-Safety: original settings are restored at the end and on Q, Ctrl+C or closing the window; restore
-files handle crashes. This test is short: play for 1-2 h before calling an OC stable.
+with that profile. The program then checks what was really applied. In Full auto the same profile
+holds both the VRAM and the core settings.
+
+Safety: only one test at a time (a second GpuOC refuses to start, OcApply refuses to apply during a
+test). Original settings are restored at the end and on Q, Ctrl+C or closing the window; restore files
+handle crashes. No need to reset Afterburner: the test closes it and un-applies its settings with a stock
+profile in a temporary slot (your profile file is put back as it was), then re-applies your startup
+settings (Afterburner startup profile, then OcApply) at the end, unless you just saved a new profile.
+This test is short: play for 1-2 h before
+calling an OC stable.
 
 Build: build.bat (uses the C# compiler that ships with Windows).

@@ -1,43 +1,53 @@
-# VramOC + GpuOC
+# GPU Ultimate OC
 
-Outils d'overclock / undervolt **NVIDIA** sans rien installer : mesure du débit réel et de l'intégrité de la VRAM (**VramOC**), stress test CUDA du core GPU (**GpuOC**), sauvegarde du résultat dans **MSI Afterburner**.
+**NVIDIA** VRAM overclock + core overclock / undervolt in **one program** (`GpuOC.exe`), nothing to install. It measures real VRAM bandwidth and integrity, stress tests the core with CUDA, and saves the result as an **MSI Afterburner** profile.
 
-*English summary below.*
+*Résumé en français plus bas.*
 
-## Programmes
+## Programs
 
-| Programme | Rôle |
-|-----------|------|
-| `VramOC` | Overclock mémoire : mesure le débit réel et vérifie les données (la GDDR6 corrige ses erreurs, donc un OC trop haut ne plante pas, il fait juste baisser le débit). Mode manuel ou auto. |
-| `GpuOC` | Overclock / undervolt du core : stress test CUDA comparé à une référence calculée au stock. Modes Auto OC, Auto UV, Manuel. |
-| `OcStatus` | Lecture seule : indique si un OC VRAM / core est actif et si Afterburner applique un profil au démarrage. |
-| `OcApply` | Applique un réglage (`--mem`, `--core`, `--lock`) au démarrage de Windows. |
+| Program | Role |
+|---------|------|
+| `GpuOC` | Everything OC: **Full auto** (VRAM, then core tested with that VRAM OC applied, one Afterburner profile), core only (auto OC, auto UV, manual), VRAM only (auto, manual). `S` = settings. |
+| `OcStatus` | Read-only: shows whether a VRAM / core OC is active and whether Afterburner applies a profile at startup. `T` = notification-area icon (green = OC active, grey = stock), `D` = start with Windows. |
+| `OcApply` | Applies a setting (`--mem`, `--core`, `--lock`) at Windows startup. |
 
-Le détail complet des modes est dans [LISEZMOI.txt](LISEZMOI.txt) (FR + EN).
+Full details of every mode are in [LISEZMOI.txt](LISEZMOI.txt) (FR + EN).
 
-## Compilation
+## OC mode (Settings)
 
-Aucune installation : le compilateur C# fourni avec Windows suffit.
+- **Standard (gaming)**, the default. Each test step runs a heavy load (used for the measurements), then a longer **game-like load**: bursts of variable size with short gaps, like the frames of a game, scene changes, sudden full-load spikes after an idle gap, and VRAM copies checked on the GPU. Games and benchmarks such as 3DMark Time Spy don't hold full power all the time. In the gaps the GPU climbs to the top of its voltage/frequency curve, and at the next burst the sudden current draw makes the voltage drop. An OC that is "stable" under constant load (FurMark) stays power-limited, never reaches those clocks and never sees those transitions, so it can crash in Time Spy.
+- **Stress test**: constant load only (the previous behaviour). Finds a higher OC, but that OC may be unstable in games.
+
+The language (English by default, or French) is also set in Settings. Both choices are saved in `settings.ini`.
+
+## Build
+
+Nothing to install: the C# compiler that ships with Windows is enough.
 
 ```
 build.bat
 ```
 
-Génère `VramOC.exe`, `GpuOC.exe`, `OcStatus.exe` et `OcApply.exe`.
+Builds `GpuOC.exe`, `OcStatus.exe` and `OcApply.exe`.
 
-## Utilisation
+## Usage
 
-1. Dans MSI Afterburner, clique sur **Reset** avant de tester.
-2. Lance `VramOC.exe` ou `GpuOC.exe`, choisis un mode (`L` change la langue FR/EN).
-3. À la fin d'un mode auto, choisis le réglage, le profil Afterburner (1 à 5) et si le profil s'applique au démarrage de Windows. Une copie de l'ancien fichier de config est faite d'abord.
+1. Run `GpuOC.exe` and pick a mode (`[1]` Full auto is recommended). No need to reset Afterburner: when the test starts, GpuOC closes it and un-applies its settings (offsets, curve) without touching your profiles. At the end it re-applies your startup settings (Afterburner startup profile, OcApply) and reopens Afterburner if it was open.
+2. When an auto mode ends, pick the setting, the Afterburner profile slot (1 to 5), and whether the profile is applied at Windows startup. The old config file is backed up first.
 
-## Sécurité
+## Safety
 
-- Les réglages d'origine sont restaurés à la fin, avec `Q`, Ctrl+C ou la fermeture de la fenêtre.
-- En cas de plantage, les fichiers `*_a_restaurer.txt` permettent de restaurer au lancement suivant ; un redémarrage remet aussi le driver à zéro.
-- Le test est court : joue 1 à 2 h avant de considérer un OC comme stable. Sinon, baisse l'offset de 15 à 30 MHz.
-- **À utiliser à tes risques**, sur une carte NVIDIA, avec MSI Afterburner installé.
+- Original settings are restored at the end, on `Q`, on Ctrl+C or when the window is closed. If you save a new profile at the end, that profile stays applied.
+- If the PC crashes, the `*_a_restaurer.txt` files restore everything at the next launch. A reboot also resets the driver.
+- **Only one test at a time**: a second `GpuOC` refuses to start while a test is running, and `OcApply` refuses to apply anything during a test.
+- The test is short: play for 1 to 2 h before calling an OC stable. Otherwise, lower the offset by 15 to 30 MHz.
+- **Use at your own risk**, on an NVIDIA card, with MSI Afterburner installed.
 
-## English
+## Français
 
-VramOC measures real VRAM bandwidth and checks data integrity; GpuOC runs a CUDA stress test for core overclock / undervolt (auto OC, auto UV, manual); both can save the result as a MSI Afterburner profile. Build with `build.bat` (uses the C# compiler shipped with Windows). Original settings are restored on exit. Use at your own risk, and play 1-2 h before calling an OC stable.
+`GpuOC.exe` regroupe l'OC VRAM et l'OC / undervolt du core. Le **Full auto** fait la VRAM, puis le core testé avec cet OC VRAM appliqué, et enregistre un seul profil Afterburner. Dans les réglages (`S`), deux modes d'OC :
+- **Standard (jeux)**, par défaut : charge variable façon jeu ou Time Spy (rafales, creux, pics, copies VRAM). Le réglage trouvé est plus sûr pour jouer.
+- **Stress test** : charge constante (l'ancien mode). L'OC trouvé est plus haut mais peut planter en jeu.
+
+La langue se règle aussi dans ces réglages (anglais par défaut). Pas besoin de Reset dans Afterburner : le test le ferme et désapplique ses réglages, puis les réapplique à la fin. Un seul test peut tourner à la fois. Compilation : `build.bat`. À utiliser à tes risques ; joue 1 à 2 h avant de considérer un OC comme stable.

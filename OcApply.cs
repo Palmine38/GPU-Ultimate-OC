@@ -48,6 +48,11 @@ static class OcApplyProgram
         }
 
         if (!Admin.IsAdmin()) { Log(Lang.T("Droits administrateur requis.", "Administrator rights required.")); return 1; }
+        if (InstanceGuard.OtherRunning())
+        {
+            Log(Lang.T("Un test GpuOC est en cours : rien n'est appliqué (ferme GpuOC d'abord).", "A GpuOC test is running: nothing applied (close GpuOC first)."));
+            return 1;
+        }
 
         if (uninstall)
         {

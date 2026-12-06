@@ -1,0 +1,319 @@
+// GpuOC - programme unique : overclock VRAM + overclock / undervolt du core NVIDIA, avec sauvegarde dans MSI Afterburner.
+// GpuOC - single program: NVIDIA VRAM overclock + core overclock / undervolt, saved to MSI Afterburner.
+//
+// Ce fichier est le lanceur : menu, réglages (mode d'OC, langue), droits admin, garde-fou "une seule instance",
+// puis il appelle les modules VramOC.cs (mémoire) et GpuOC.cs (core). Le "Full auto" enchaîne les deux :
+// la VRAM d'abord, puis le core testé AVEC l'OC VRAM appliqué, et un seul profil Afterburner pour les deux.
+// Compilation : build.bat (Main.cs + GpuOC.cs + VramOC.cs + Common.cs).
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace OcTools
+{
+    enum RunKind { None, FullOC, FullUV, CoreOC, CoreUV, CoreManual, VramAuto, VramManual }
+
+    static class Launcher
+    {
+        static string T(string fr, string en) { return Lang.T(fr, en); }
+
+        static readonly Dictionary<string, RunKind> Flags = new Dictionary<string, RunKind>
+        {
+            { "--full-oc", RunKind.FullOC }, { "--full-uv", RunKind.FullUV },
+            { "--auto-oc", RunKind.CoreOC }, { "--auto-uv", RunKind.CoreUV },
+            { "--manual", RunKind.CoreManual }, { "--manuel", RunKind.CoreManual },
+            { "--vram-auto", RunKind.VramAuto }, { "--vram-manual", RunKind.VramManual }
+        };
+
+        static int Main(string[] args)
+        {
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+            Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+            Lang.Init(args);
+
+            RunKind kind = RunKind.None;
+            bool noPause = false, noElevate = false;
+            int device = 0;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i].ToLowerInvariant();
+                RunKind k;
+                if (Flags.TryGetValue(a, out k)) kind = k;
+                else if (a == "--nopause") noPause = true;
+                else if (a == "--noelevate") noElevate = true;
+                else if (a == "--device" && i + 1 < args.Length) int.TryParse(args[i + 1], out device);
+                else if (a == "-h" || a == "--help" || a == "/?") { Help(); return 0; }
+            }
+
+            // Garde-fou : un test tourne déjà dans une autre fenêtre.
+            if (InstanceGuard.OtherRunning()) { InstanceGuard.SayAlreadyRunning(); Con.Pause(noPause); return 1; }
+
+            if (kind == RunKind.None)
+            {
+                if (Console.IsInputRedirected) { Help(); return 1; }
+                kind = Menu(device);
+                if (kind == RunKind.None) return 0;
+            }
+
+            // Tout sauf la VRAM manuelle change des fréquences : droits admin (relance élevée avec le mode choisi).
+            if (kind != RunKind.VramManual && !Admin.IsAdmin() && !noElevate)
+            {
+                if (InstanceGuard.OtherRunning()) { InstanceGuard.SayAlreadyRunning(); Con.Pause(noPause); return 1; }
+                var pass = StripLauncherArgs(args);
+                pass.Add(Flags.First(f => f.Value == kind).Key);
+                if (Admin.RelaunchElevated(pass)) return 0;
+                Con.Say(T("GpuOC a besoin des droits administrateur pour changer les fréquences, et la demande a été refusée.",
+                          "GpuOC needs administrator rights to change clocks, and the request was refused."), ConsoleColor.Red);
+                Con.Pause(noPause);
+                return 1;
+            }
+
+            if (!InstanceGuard.Acquire()) { InstanceGuard.SayAlreadyRunning(); Con.Pause(noPause); return 1; }
+            // Tests qui changent les fréquences : les réglages d'Afterburner sont désappliqués avant, réappliqués après.
+            // (La VRAM manuelle se règle justement dans Afterburner : on n'y touche pas.)
+            bool neutral = kind != RunKind.VramManual && Admin.IsAdmin();
+            SetConsoleCtrlHandler(CtrlHandler, true);
+            int rc = 1;
+            try
+            {
+                if (neutral) AbNeutral.Begin(device);
+                rc = Dispatch(kind, args);
+            }
+            finally
+            {
+                if (neutral) AbNeutral.End();
+                InstanceGuard.Release();
+            }
+            Con.Pause(noPause);
+            return rc;
+        }
+
+        // Fenêtre fermée en plein test : les modules restaurent leurs offsets, ici on relance Afterburner.
+        delegate bool ConsoleCtrlDelegate(int ctrlType);
+        [DllImport("kernel32.dll")] static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate h, bool add);
+        static readonly ConsoleCtrlDelegate CtrlHandler = OnConsoleCtrl;
+        static bool OnConsoleCtrl(int type)
+        {
+            if (type >= 2) AbNeutral.OnClose();
+            return false;
+        }
+
+        // Les modules ne font pas de pause finale : le lanceur réapplique d'abord les réglages, puis fait la pause.
+        static int Dispatch(RunKind kind, string[] args)
+        {
+            switch (kind)
+            {
+                case RunKind.FullOC: return FullAuto(args, GpuOC.Program.Mode.AutoOC);
+                case RunKind.FullUV: return FullAuto(args, GpuOC.Program.Mode.AutoUV);
+                case RunKind.CoreOC: return GpuOC.Program.Entry(args, GpuOC.Program.Mode.AutoOC, 0, true);
+                case RunKind.CoreUV: return GpuOC.Program.Entry(args, GpuOC.Program.Mode.AutoUV, 0, true);
+                case RunKind.CoreManual: return GpuOC.Program.Entry(args, GpuOC.Program.Mode.Manual, 0, true);
+                case RunKind.VramAuto: return VramOC.Program.Entry(args, true, false, true);
+                case RunKind.VramManual: return VramOC.Program.Entry(args, false, false, true);
+            }
+            return 1;
+        }
+
+        // VRAM auto, puis core auto avec l'OC VRAM "pour jouer" appliqué, puis un seul profil Afterburner.
+        static int FullAuto(string[] args, GpuOC.Program.Mode core)
+        {
+            int rc = VramOC.Program.Entry(args, true, true, true);
+            if (rc != 0 || VramOC.Program.WasInterrupted || VramOC.Program.ChainDaily < 0)
+            {
+                Console.WriteLine();
+                Con.Say(T("Full auto arrêté après l'étape VRAM : le test core n'est pas lancé.",
+                          "Full auto stopped after the VRAM step: the core test is not started."), ConsoleColor.Yellow);
+                return rc != 0 ? rc : 1;
+            }
+            int mem = VramOC.Program.ChainDaily;
+            Console.WriteLine();
+            Con.Say(mem > 0
+                ? T("Étape VRAM terminée : offset driver +" + mem + " (avec marge). Le core va être testé avec cet OC VRAM appliqué.",
+                    "VRAM step done: driver offset +" + mem + " (with margin). The core will be tested with this VRAM OC applied.")
+                : T("Étape VRAM terminée : pas de gain stable, la VRAM reste au stock pour le test core.",
+                    "VRAM step done: no stable gain, VRAM stays at stock for the core test."), ConsoleColor.Green);
+            Console.WriteLine(T("Résultats VRAM enregistrés dans le fichier vramoc_resultat_*.txt.", "VRAM results saved in the vramoc_result_*.txt file."));
+            if (!Countdown(10)) { Con.Say(T("Arrêté.", "Stopped."), ConsoleColor.Yellow); return 1; }
+            return GpuOC.Program.Entry(args, core, mem, true);
+        }
+
+        // Compte à rebours ; false si l'utilisateur appuie sur Q / Échap.
+        static bool Countdown(int seconds)
+        {
+            for (int s = seconds; s > 0; s--)
+            {
+                Console.Write("\r" + T("Test core dans " + s + " s   ([Q] = arrêter ici)   ", "Core test in " + s + " s   ([Q] = stop here)   "));
+                for (int i = 0; i < 10; i++)
+                {
+                    try
+                    {
+                        while (Console.KeyAvailable)
+                        {
+                            var k = Console.ReadKey(true).Key;
+                            if (k == ConsoleKey.Q || k == ConsoleKey.Escape) { Console.WriteLine(); return false; }
+                        }
+                    }
+                    catch (InvalidOperationException) { }
+                    Thread.Sleep(100);
+                }
+            }
+            Console.WriteLine();
+            return true;
+        }
+
+        static RunKind Menu(int device)
+        {
+            while (true)
+            {
+                // Le menu fait ~35 lignes : agrandit la fenêtre si possible (console classique ; sans effet dans Terminal).
+                try { if (Console.WindowHeight < 42) Console.WindowHeight = Math.Min(42, Console.LargestWindowHeight); } catch { }
+                Con.SafeClear();
+                Console.WriteLine();
+                Con.Say(T("  GpuOC — overclock VRAM + core / undervolt NVIDIA", "  GpuOC — NVIDIA VRAM + core overclock / undervolt"), ConsoleColor.Cyan);
+                Rule();
+                Nv.Init(null, device);
+                foreach (var kv in Status.Lines(1)) Con.Say("  " + kv.Key, kv.Value);
+                Nv.Shutdown();
+                Console.WriteLine();
+                Con.Say(T("  Mode d'OC : ", "  OC mode: ") + Settings.ModeName +
+                        (Settings.Gaming ? T("  (charge variable façon jeu/benchmark)", "  (game/benchmark-like variable load)")
+                                         : T("  (charge constante : peut être instable en jeu)", "  (constant load: may be unstable in games)")),
+                        Settings.Gaming ? ConsoleColor.Green : ConsoleColor.Yellow);
+
+                Section(T("FULL AUTO", "FULL AUTO"), T("VRAM puis core, un seul profil Afterburner (recommandé)",
+                                                       "VRAM then core, one Afterburner profile (recommended)"));
+                Opt('1', T("OC VRAM + OVERCLOCK core", "VRAM OC + core OVERCLOCK"), T("15 à 20 min", "15-20 min"));
+                Console.WriteLine();
+                Opt('2', T("OC VRAM + UNDERVOLT core", "VRAM OC + core UNDERVOLT"), T("18 à 25 min", "18-25 min"));
+                Note(T("moins de conso et de chauffe, puis plus de perf à conso égale",
+                       "less power and heat, then more performance at the same power"));
+
+                Section(T("CORE SEUL", "CORE ONLY"), null);
+                Opt('3', T("Auto overclock", "Auto overclock"), null);
+                Console.WriteLine();
+                Opt('4', T("Auto undervolt", "Auto undervolt"), null);
+                Console.WriteLine();
+                Opt('5', T("Manuel", "Manual"), T("flèches, test en continu", "arrow keys, continuous test"));
+
+                Section(T("VRAM SEULE", "VRAM ONLY"), null);
+                Opt('6', T("Auto", "Auto"), null);
+                Console.WriteLine();
+                Opt('7', T("Manuel", "Manual"), T("tu montes la VRAM dans Afterburner", "you raise the VRAM clock in Afterburner"));
+
+                Rule();
+                Opt('S', T("Réglages", "Settings"), T("mode d'OC, langue", "OC mode, language"));
+                Opt('Q', T("Quitter", "Quit"), null);
+                Console.WriteLine();
+                Console.Write(T("  Choix : ", "  Choice: "));
+                char c = Con.Ask("1234567SQ");
+                switch (c)
+                {
+                    case '1': return RunKind.FullOC;
+                    case '2': return RunKind.FullUV;
+                    case '3': return RunKind.CoreOC;
+                    case '4': return RunKind.CoreUV;
+                    case '5': return RunKind.CoreManual;
+                    case '6': return RunKind.VramAuto;
+                    case '7': return RunKind.VramManual;
+                    case 'S': SettingsMenu(); break;
+                    case 'Q': return RunKind.None;
+                }
+            }
+        }
+
+        // ---- mise en forme des menus
+        static void Rule()
+        {
+            Console.WriteLine();
+            Con.Say("  " + new string('─', 72), ConsoleColor.DarkGray);
+            Console.WriteLine();
+        }
+
+        static void Section(string title, string sub)
+        {
+            Console.WriteLine();
+            Console.ForegroundColor = ConsoleColor.White;
+            Console.Write("  " + title);
+            if (sub != null) { Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("  —  " + sub); }
+            Console.WriteLine();
+            Console.ResetColor();
+            Console.WriteLine();
+        }
+
+        // "    [1]  Libellé ................ note"
+        static void Opt(char key, string label, string note)
+        {
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.Write("    [" + key + "]  ");
+            Console.ForegroundColor = ConsoleColor.Gray;
+            Console.Write(note == null ? label : label.PadRight(30));
+            if (note != null) { Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write(note); }
+            Console.WriteLine();
+            Console.ResetColor();
+        }
+
+        static void Note(string s) { Con.Say("         " + s, ConsoleColor.DarkGray); }
+
+        static void SettingsMenu()
+        {
+            while (true)
+            {
+                Con.SafeClear();
+                Console.WriteLine();
+                Con.Say(T("  Réglages", "  Settings"), ConsoleColor.Cyan);
+                Rule();
+                Opt('1', T("Mode d'OC : ", "OC mode:  ") + Settings.ModeName, null);
+                Console.WriteLine();
+                Note(T("Standard (jeux) : chaque palier alterne charge lourde et charge « jeu » variable",
+                       "Standard (gaming): each step mixes heavy load and a variable game-like load"));
+                Note(T("(rafales, creux, pics brutaux, copies VRAM), comme Time Spy ou un jeu.",
+                       "(bursts, idle gaps, sudden spikes, VRAM copies), like Time Spy or a game."));
+                Note(T("Réglage plus sûr pour jouer.", "Safer setting for gaming."));
+                Console.WriteLine();
+                Note(T("Stress test : charge constante uniquement (ancien mode, façon FurMark).",
+                       "Stress test: constant load only (previous mode, FurMark-like)."));
+                Note(T("Trouve un OC plus haut, mais qui peut planter dans un jeu ou un benchmark.",
+                       "Finds a higher OC that may crash in a game or a benchmark."));
+                Console.WriteLine();
+                Console.WriteLine();
+                Opt('2', T("Langue :   Français", "Language: English"), null);
+                Rule();
+                Con.Say(T("  [Entrée]  retour", "  [Enter]   back"), ConsoleColor.Gray);
+                Console.WriteLine();
+                Console.Write(T("  Choix : ", "  Choice: "));
+                char c = Con.Ask("12\r");
+                if (c == '1') { Settings.Gaming = !Settings.Gaming; Settings.Save(); }
+                else if (c == '2') Lang.Toggle();
+                else return;
+            }
+        }
+
+        // Garde les options des modules (--device, --duree...) mais pas le mode ni la langue/le mode d'OC,
+        // que RelaunchElevated rajoute lui-même.
+        static List<string> StripLauncherArgs(string[] args)
+        {
+            var l = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i].ToLowerInvariant();
+                if (Flags.ContainsKey(a) || a == "--stress" || a == "--gaming") continue;
+                if (a == "--lang" || a == "--ocmode") { i++; continue; }
+                l.Add(args[i]);
+            }
+            return l;
+        }
+
+        static void Help()
+        {
+            Console.WriteLine("GpuOC [--full-oc | --full-uv | --auto-oc | --auto-uv | --manual | --vram-auto | --vram-manual]");
+            Console.WriteLine("      [--gaming | --stress] [--lang en|fr] [--device N] [--duree s] [--nopause] [--noelevate]");
+            Console.WriteLine("      VRAM: [--size MB] [--sample ms] [--verify s] [--min samples]");
+        }
+    }
+}

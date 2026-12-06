@@ -17,34 +17,124 @@ using System.Threading;
 namespace OcTools
 {
     // ===================================================================== langue
+    // Anglais par défaut ; le choix est enregistré dans settings.ini (menu Settings).
     static class Lang
     {
-        public static bool Fr = true;
-        static string FilePath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "langue.txt"); } }
+        public static bool Fr = false;
 
-        public static void Init(string[] args)
-        {
-            string forced = null;
-            for (int i = 0; i < args.Length - 1; i++)
-                if (args[i].ToLowerInvariant() == "--lang") forced = args[i + 1].ToLowerInvariant();
-            if (forced == null)
-            {
-                try { if (File.Exists(FilePath)) forced = File.ReadAllText(FilePath).Trim().ToLowerInvariant(); }
-                catch { }
-            }
-            if (forced == "fr") Fr = true;
-            else if (forced == "en") Fr = false;
-            else Fr = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fr";
-        }
+        public static void Init(string[] args) { Settings.Load(args); }
 
         public static void Toggle()
         {
             Fr = !Fr;
-            try { File.WriteAllText(FilePath, Fr ? "fr" : "en"); } catch { }
+            Settings.Save();
         }
 
         public static string Code { get { return Fr ? "fr" : "en"; } }
         public static string T(string fr, string en) { return Fr ? fr : en; }
+    }
+
+    // ===================================================================== réglages (settings.ini)
+    // language = en | fr
+    // ocmode   = gaming (Standard : charge variable façon jeu/benchmark) | stress (charge constante, mode historique)
+    static class Settings
+    {
+        public static bool Gaming = true;
+        static string FilePath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.ini"); } }
+
+        public static void Load(string[] args)
+        {
+            string lang = null, mode = null;
+            try
+            {
+                if (File.Exists(FilePath))
+                    foreach (var line in File.ReadAllLines(FilePath))
+                    {
+                        int eq = line.IndexOf('=');
+                        if (eq <= 0) continue;
+                        string k = line.Substring(0, eq).Trim().ToLowerInvariant(), v = line.Substring(eq + 1).Trim().ToLowerInvariant();
+                        if (k == "language") lang = v;
+                        else if (k == "ocmode") mode = v;
+                    }
+            }
+            catch { }
+            if (args != null)
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i].ToLowerInvariant();
+                    string v = i + 1 < args.Length ? args[i + 1].ToLowerInvariant() : null;
+                    if (a == "--lang" && v != null) lang = v;
+                    else if (a == "--ocmode" && v != null) mode = v;
+                    else if (a == "--stress") mode = "stress";
+                    else if (a == "--gaming") mode = "gaming";
+                }
+            Lang.Fr = lang == "fr";
+            Gaming = mode != "stress";
+        }
+
+        public static void Save()
+        {
+            try { File.WriteAllLines(FilePath, new[] { "language=" + Lang.Code, "ocmode=" + ModeCode }); } catch { }
+        }
+
+        public static string ModeCode { get { return Gaming ? "gaming" : "stress"; } }
+        public static string ModeName { get { return Gaming ? Lang.T("Standard (jeux)", "Standard (gaming)") : "Stress test"; } }
+    }
+
+    // ===================================================================== une seule instance
+    // Deux tests en même temps se marchent dessus (offsets, verrou de fréquence, restauration) : un mutex global
+    // est pris par le processus qui fait le test, pour toute sa durée. OcApply refuse aussi de tourner pendant un test.
+    static class InstanceGuard
+    {
+        const string Name = "Global\\GpuUltimateOC_Test";
+        static Mutex held;
+
+        // Un autre processus fait-il déjà un test ? (ne prend rien)
+        public static bool OtherRunning()
+        {
+            if (held != null) return false;
+            try
+            {
+                Mutex m;
+                if (Mutex.TryOpenExisting(Name, System.Security.AccessControl.MutexRights.Synchronize, out m)) { m.Dispose(); return true; }
+                return false;
+            }
+            catch (UnauthorizedAccessException) { return true; }   // créé par un processus admin : il existe, donc un test tourne
+            catch { return false; }
+        }
+
+        public static bool Acquire()
+        {
+            if (held != null) return true;
+            try
+            {
+                bool created;
+                var m = new Mutex(false, Name, out created);
+                bool got;
+                try { got = m.WaitOne(0); }
+                catch (AbandonedMutexException) { got = true; }   // l'ancien propriétaire a planté : on récupère
+                if (!got) { m.Dispose(); return false; }
+                held = m;
+                return true;
+            }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        public static void Release()
+        {
+            if (held == null) return;
+            try { held.ReleaseMutex(); } catch { }
+            held.Dispose();
+            held = null;
+        }
+
+        public static void SayAlreadyRunning()
+        {
+            Con.Say(Lang.T("GpuOC fait déjà un test dans une autre fenêtre. Ferme-la (ou attends la fin) avant d'en lancer un autre :",
+                           "GpuOC is already running a test in another window. Close it (or wait for it to finish) before starting another one:"), ConsoleColor.Red);
+            Con.Say(Lang.T("deux tests en même temps se marchent dessus et peuvent laisser un mauvais réglage appliqué.",
+                           "two tests at once fight over the clocks and can leave a bad setting applied."), ConsoleColor.Red);
+        }
     }
 
     // ===================================================================== CUDA
@@ -77,6 +167,7 @@ namespace OcTools
         [DllImport(D)] public static extern int cuMemcpyHtoD_v2(ulong dst, IntPtr src, ulong bytes);
         [DllImport(D)] public static extern int cuMemcpyDtoH_v2(IntPtr dst, ulong src, ulong bytes);
         [DllImport(D)] public static extern int cuMemcpyDtoDAsync_v2(ulong dst, ulong src, ulong bytes, IntPtr stream);
+        [DllImport(D)] public static extern int cuMemsetD32_v2(ulong dst, uint value, ulong count);
         [DllImport(D)] public static extern int cuEventCreate(out IntPtr ev, uint flags);
         [DllImport(D)] public static extern int cuEventDestroy_v2(IntPtr ev);
         [DllImport(D)] public static extern int cuEventRecord(IntPtr ev, IntPtr stream);
@@ -318,6 +409,7 @@ namespace OcTools
         {
             var list = args.Select(x => "\"" + x + "\"").ToList();
             list.Add("--lang"); list.Add(Lang.Code);
+            list.Add("--ocmode"); list.Add(Settings.ModeCode);
             var psi = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, string.Join(" ", list))
             {
                 UseShellExecute = true,
@@ -355,6 +447,28 @@ namespace OcTools
         }
 
         public bool HasSection(string sec) { return SectionStart(sec) >= 0; }
+
+        // Clés d'une section (dans l'ordre du fichier).
+        public List<KeyValuePair<string, string>> Keys(string sec)
+        {
+            var l = new List<KeyValuePair<string, string>>();
+            int s = SectionStart(sec);
+            if (s < 0) return l;
+            int e = SectionEnd(s);
+            for (int i = s + 1; i < e; i++)
+            {
+                int eq = Lines[i].IndexOf('=');
+                if (eq > 0) l.Add(new KeyValuePair<string, string>(Lines[i].Substring(0, eq).Trim(), Lines[i].Substring(eq + 1).Trim()));
+            }
+            return l;
+        }
+
+        public void RemoveSection(string sec)
+        {
+            int s = SectionStart(sec);
+            if (s < 0) return;
+            Lines.RemoveRange(s, SectionEnd(s) - s);
+        }
 
         public string Get(string sec, string key)
         {
@@ -496,7 +610,9 @@ namespace OcTools
             bool memOk = Nv.GetMemOffset(out mo, out mn, out mx) == 0;
             bool coreOk = Nv.GetOffset(Nv.CLK_GRAPHICS, out co, out mn, out mx) == 0;
             if (!memOk) add(Lang.T("VRAM  : offset illisible", "VRAM  : offset unreadable"), ConsoleColor.Yellow);
-            else if (mo != 0) add(Lang.T("VRAM  : OC ACTIF, offset driver ", "VRAM  : OC ACTIVE, driver offset ") + (mo > 0 ? "+" : "") + mo, ConsoleColor.Green);
+            // L'offset driver (= curseur Memory Clock d'Afterburner) est en débit effectif : la fréquence réelle monte de moitié.
+            else if (mo != 0) add(Lang.T("VRAM  : OC ACTIF, ", "VRAM  : OC ACTIVE, ") + (mo > 0 ? "+" : "") + mo / 2 + " MHz  (" +
+                                  Lang.T("offset Afterburner ", "Afterburner offset ") + (mo > 0 ? "+" : "") + mo + ")", ConsoleColor.Green);
             else add(Lang.T("VRAM  : stock (aucun OC)", "VRAM  : stock (no OC)"), ConsoleColor.DarkGray);
             if (!coreOk) add(Lang.T("Core  : offset illisible", "Core  : offset unreadable"), ConsoleColor.Yellow);
             else if (co != 0) add(Lang.T("Core  : offset global ACTIF ", "Core  : global offset ACTIVE ") + (co > 0 ? "+" : "") + co, ConsoleColor.Green);
@@ -606,16 +722,20 @@ namespace OcTools
             Thread.Sleep(500);
         }
 
+        // slot 0 = lancement normal, sans appliquer de profil.
         public static void Start(int slot)
         {
             string d = Dir;
             if (d == null) return;
-            Process.Start(new ProcessStartInfo(Path.Combine(d, "MSIAfterburner.exe"), "-Profile" + slot)
+            Process.Start(new ProcessStartInfo(Path.Combine(d, "MSIAfterburner.exe"), slot > 0 ? "-Profile" + slot : "")
             {
                 UseShellExecute = true,
                 WorkingDirectory = d
             });
         }
+
+        // Vrai si SaveFlow vient d'écrire et d'appliquer un nouveau profil (à garder à la fin du test).
+        public static bool ProfileSaved;
 
         // Fichier de profil du GPU : "VEN_10DE&DEV_xxxx&...&BUS_<bus>&DEV_0&FN_0.cfg".
         public static string FindGpuProfile(int pciBus)
@@ -734,6 +854,7 @@ namespace OcTools
                 Stop();
                 WriteKeys(prof, slot, cand.Keys, startup);
                 Start(slot);
+                ProfileSaved = true;
                 Con.Say(Lang.T("Profil " + slot + " écrit et appliqué par Afterburner.", "Profile " + slot + " written and applied by Afterburner."), ConsoleColor.Green);
                 Console.WriteLine(Lang.T("Ancien fichier sauvegardé : ", "Previous file backed up: ") + backup);
                 if (cand.Verify != null)
@@ -747,6 +868,177 @@ namespace OcTools
             catch (Exception ex)
             {
                 Con.Say(Lang.T("Échec de la sauvegarde : ", "Save failed: ") + ex.Message, ConsoleColor.Red);
+            }
+        }
+    }
+
+    // ===================================================================== réglages Afterburner pendant un test
+    // Avant un test, les réglages appliqués par MSI Afterburner (offsets, courbe tension/fréquence, power limit...)
+    // faussent la mesure. Plutôt que de demander un Reset, le test les désapplique lui-même :
+    //   1. Afterburner est fermé ; un profil "stock" (sa section [Defaults]) est écrit dans un slot temporaire ;
+    //   2. Afterburner est relancé sur ce slot pour l'appliquer, puis refermé ; le fichier de profil est remis
+    //      exactement comme avant (aucun slot de l'utilisateur ne change) ;
+    //   3. à la fin, ses réglages de démarrage sont réappliqués de la même façon ([Startup] d'Afterburner, puis
+    //      ocapply_demarrage.txt ou à défaut les offsets d'avant), et Afterburner est relancé s'il était ouvert.
+    // Si un nouveau profil vient d'être enregistré (SaveFlow), c'est lui qui reste appliqué.
+    static class AbNeutral
+    {
+        static bool active, wasRunning, snapOk;
+        static string prof;
+        static int pciBus, snapCore, snapMem;
+        static string BackupPath { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "afterburner_a_restaurer.cfg"); } }
+        static string OcApplyCfg { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ocapply_demarrage.txt"); } }
+        static string T(string fr, string en) { return Lang.T(fr, en); }
+
+        public static void Begin(int device)
+        {
+            try
+            {
+                pciBus = 1;
+                try
+                {
+                    int dev; var pb = new byte[64];
+                    if (Cu.cuInit(0) == 0 && Cu.cuDeviceGet(out dev, device) == 0 && Cu.cuDeviceGetPCIBusId(pb, pb.Length, dev) == 0)
+                        pciBus = Afterburner.PciBusFromId(Cu.Str(pb));
+                }
+                catch { }
+                prof = Afterburner.FindGpuProfile(pciBus);
+                RecoverPending();
+                if (prof == null) return;
+                var ini = Ini.Load(prof);
+                var stock = ini.Keys("Defaults").Where(k => k.Value.Length > 0).ToList();
+                if (stock.Count(k => !k.Key.Equals("Format", StringComparison.OrdinalIgnoreCase)) == 0) return;
+
+                Nv.Init(null, device);
+                int mn, mx;
+                snapOk = Nv.GetOffset(Nv.CLK_GRAPHICS, out snapCore, out mn, out mx) == 0 & Nv.GetMemOffset(out snapMem, out mn, out mx) == 0;
+                wasRunning = Afterburner.IsRunning;
+                Console.WriteLine(T("Désactivation des réglages MSI Afterburner pour le test (ils sont réappliqués à la fin)...",
+                                    "Un-applying MSI Afterburner settings for the test (they are re-applied at the end)..."));
+                active = true;
+                ApplyViaTempSlot(stock);
+
+                // Filet de sécurité : si Afterburner n'a rien appliqué, au moins les offsets globaux repartent de 0.
+                int co, mo;
+                if (Nv.GetOffset(Nv.CLK_GRAPHICS, out co, out mn, out mx) == 0 && co != 0) Nv.SetOffset(Nv.CLK_GRAPHICS, 0);
+                if (Nv.GetMemOffset(out mo, out mn, out mx) == 0 && mo != 0) Nv.SetMemOffset(0);
+                Nv.ResetGpuLockedClocks();
+                Nv.Shutdown();
+            }
+            catch (Exception ex)
+            {
+                Con.Say(T("Impossible de désactiver les réglages Afterburner : ", "Could not un-apply the Afterburner settings: ") + ex.Message, ConsoleColor.Yellow);
+            }
+        }
+
+        public static void End()
+        {
+            if (!active) return;
+            active = false;
+            try
+            {
+                Console.WriteLine();
+                if (Afterburner.ProfileSaved)
+                {
+                    Console.WriteLine(T("Afterburner garde le profil qui vient d'être enregistré.", "Afterburner keeps the profile that was just saved."));
+                    return;
+                }
+                Console.WriteLine(T("Réapplication de tes réglages de démarrage...", "Re-applying your startup settings..."));
+                var startup = Ini.Load(prof).Keys("Startup").Where(k => k.Value.Length > 0).ToList();
+                bool abHas = startup.Any(k => !k.Key.Equals("Format", StringComparison.OrdinalIgnoreCase));
+                if (abHas) ApplyViaTempSlot(startup);
+
+                // Par-dessus, comme au démarrage de Windows : OcApply (tâche lancée après Afterburner), sinon les offsets d'avant.
+                Nv.Init(null, 0);
+                if (File.Exists(OcApplyCfg)) ApplyOcApplyConfig();
+                else if (snapOk && !abHas) { Nv.SetOffset(Nv.CLK_GRAPHICS, snapCore); Nv.SetMemOffset(snapMem); }
+                Nv.Shutdown();
+
+                if (wasRunning && !Afterburner.IsRunning) Afterburner.Start(0);
+                Con.Say(T("Réglages d'avant le test réappliqués", "Pre-test settings re-applied") +
+                        (abHas ? T(" (profil de démarrage Afterburner", " (Afterburner startup profile") + (File.Exists(OcApplyCfg) ? " + OcApply)" : ")") :
+                         File.Exists(OcApplyCfg) ? " (OcApply)" : "") + ".", ConsoleColor.Green);
+                if (!abHas && wasRunning)
+                    Console.WriteLine(T("Afterburner n'a pas de profil de démarrage : si tu avais appliqué un profil à la main, reclique dessus.",
+                                        "Afterburner has no startup profile: if you had applied a profile by hand, click it again."));
+            }
+            catch (Exception ex)
+            {
+                Con.Say(T("Réapplication incomplète : ", "Re-apply incomplete: ") + ex.Message + T(" (un redémarrage remet tout comme au démarrage).", " (a reboot puts everything back as at startup)."), ConsoleColor.Yellow);
+            }
+        }
+
+        // Fenêtre fermée en plein test : pas le temps de tout refaire, on relance au moins Afterburner
+        // (il réapplique son profil de démarrage).
+        public static void OnClose()
+        {
+            if (!active || Afterburner.ProfileSaved) return;
+            active = false;
+            try { if (wasRunning && !Afterburner.IsRunning) Afterburner.Start(0); } catch { }
+        }
+
+        // Écrit les clés dans un slot vide (sinon le 5), fait appliquer ce slot par Afterburner, puis remet
+        // le fichier de profil à l'identique. La copie de secours n'existe que pendant ces quelques secondes.
+        static void ApplyViaTempSlot(List<KeyValuePair<string, string>> keys)
+        {
+            File.Copy(prof, BackupPath, true);
+            var original = File.ReadAllBytes(prof);
+            string pdir = Path.GetDirectoryName(prof);
+            var ini = Ini.Load(prof);
+            int slot = 5;
+            for (int s = 1; s <= 5; s++) if (!Afterburner.SlotUsed(ini, s)) { slot = s; break; }
+            string marker = Path.Combine(pdir, "Profile" + slot + ".cfg");
+            bool markerCreated = !File.Exists(marker);
+            try
+            {
+                Afterburner.Stop();
+                string sec = "Profile" + slot;
+                ini.RemoveSection(sec);
+                if (!keys.Any(k => k.Key.Equals("Format", StringComparison.OrdinalIgnoreCase))) ini.Set(sec, "Format", "2");
+                foreach (var kv in keys) ini.Set(sec, kv.Key, kv.Value);
+                ini.Save(prof);
+                if (markerCreated) File.WriteAllText(marker, "[Settings]\r\nProfileContents=1\r\n", Encoding.Default);
+                Afterburner.Start(slot);
+                Thread.Sleep(6000);
+                Afterburner.Stop();
+            }
+            finally
+            {
+                File.WriteAllBytes(prof, original);
+                if (markerCreated) { try { File.Delete(marker); } catch { } }
+                try { File.Delete(BackupPath); } catch { }
+            }
+        }
+
+        // Plantage pendant les quelques secondes où le profil était modifié : on remet la copie.
+        static void RecoverPending()
+        {
+            if (!File.Exists(BackupPath)) return;
+            try
+            {
+                if (prof != null)
+                {
+                    Afterburner.Stop();
+                    File.Copy(BackupPath, prof, true);
+                }
+                File.Delete(BackupPath);
+            }
+            catch { }
+        }
+
+        static void ApplyOcApplyConfig()
+        {
+            string[] a;
+            try { a = File.ReadAllText(OcApplyCfg).Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries); }
+            catch { return; }
+            for (int i = 0; i + 1 < a.Length; i++)
+            {
+                int v;
+                if (!int.TryParse(a[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) continue;
+                string k = a[i].ToLowerInvariant();
+                if (k == "--mem") Nv.SetOffset(Nv.CLK_MEM, v);
+                else if (k == "--core") Nv.SetOffset(Nv.CLK_GRAPHICS, v);
+                else if (k == "--lock") { if (v > 0) Nv.LockGpuClocks(210, (uint)v); else Nv.ResetGpuLockedClocks(); }
             }
         }
     }

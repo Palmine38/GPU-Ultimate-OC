@@ -4,13 +4,15 @@
 // Stress test : kernel CUDA (PTX écrit à la main) plein de FMA sur une suite chaotique x -> 1 - 1.99x².
 // Le résultat est déterministe : n'importe quelle erreur de calcul (même 1 bit) change le résultat final,
 // donc chaque lancement est comparé à une référence calculée au stock.
-// Deux charges alternent : "lourde" (tous les SM, limitée par la puissance) et "légère" (1/4 des SM,
-// fréquence boost max) pour tester le bas ET le haut de la courbe tension/fréquence.
+// Chaque palier commence par une charge "lourde" (tous les SM) qui sert à mesurer, puis :
+//  - mode Stress test : charge "légère" constante (1/4 des SM, boost max) ;
+//  - mode Standard (jeux, par défaut) : charge "jeu" variable (rafales de taille variable, creux, pics brutaux,
+//    copies VRAM vérifiées sur le GPU), qui reproduit les transitions d'un jeu ou d'un benchmark comme Time Spy.
 //
 // Overclock  = offset core global (NVML).
 // Undervolt  = offset core + fréquence max verrouillée (NVML) : le GPU atteint cette fréquence à une tension
 //              plus basse. C'est exactement une courbe "aplatie" d'Afterburner, qu'on sait écrire dans ses profils.
-// Compilation : build.bat — fichiers GpuOC.cs + Common.cs.
+// Module du programme unique GpuOC.exe (lanceur : Main.cs). Compilation : build.bat.
 
 using System;
 using System.Collections.Generic;
@@ -45,7 +47,7 @@ namespace GpuOC
         public ConsoleColor Color;
     }
 
-    struct Sample { public double Tflops, Clk, Pwr; public long Errors; }
+    struct Sample { public double Tflops, Clk, Pwr; public long Errors, MemErrors; }
 
     class Result { public string Label; public int Off, Cap; public Cfg Tested; }
 
@@ -55,9 +57,14 @@ namespace GpuOC
     {
         static string T(string fr, string en) { return Lang.T(fr, en); }
 
-        enum Mode { None, Manual, AutoOC, AutoUV }
+        public enum Mode { None, Manual, AutoOC, AutoUV }
         static Mode RunMode = Mode.None;
-        static bool NoPause, NoElevate, ReadOnly;
+        static bool NoPause, ReadOnly;
+
+        // Full auto : offset mémoire trouvé par l'étape VRAM, appliqué pendant tout le test core (la VRAM OC
+        // consomme une part du budget de puissance et charge le contrôleur mémoire : le core doit être validé avec).
+        static int ChainMem = 0, OrigMem;
+        static bool UseMem { get { return ChainMem > 0; } }
         static int Device = 0, SampleMs = 250, DurationSec = 0;
         const int MinHeavy = 12, MinLight = 6;
 
@@ -75,6 +82,21 @@ namespace GpuOC
         static int Iters;
         static int[] Reference;
         const double FlopsPerIter = 96.0;   // 4 tours x 8 chaînes x (mul + fma = 3 flops)
+
+        // Charge "jeu" (mode Standard) : kernel court ~2 ms (FMA + chaîne entière), copies VRAM, comparaison sur le GPU.
+        static IntPtr FnGame, FnCmp, CmpVals, CmpArr, HostCnt;
+        static int ItersShort;
+        static int[] RefGame;
+        static ulong MemA, MemB, MemCnt, MemWords;
+        static readonly Random Rnd = new Random(20261206);
+        static double SceneFrameMs, SceneLoad;
+        static int SceneFrames;
+        static uint SceneMinBlocks;
+        static bool SceneSpike;
+        static long TotalMemErrors;
+        [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+        [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+        static bool TimerRes;
 
         // réglages GPU
         static int OrigOffset, OffMin = -1000, OffMax = 1000, CurOff, CurCap;
@@ -112,74 +134,25 @@ namespace GpuOC
             return false;
         }
 
-        static int Main(string[] args)
+        // Point d'entrée appelé par le lanceur (Main.cs). chainMem > 0 : offset mémoire à appliquer pendant le test (Full auto).
+        public static int Entry(string[] args, Mode mode, int chainMem, bool noPause)
         {
-            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
-            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-            Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
-            Lang.Init(args);
-
-            var passArgs = new List<string>();
+            RunMode = mode == Mode.None ? Mode.Manual : mode;
+            ChainMem = chainMem;
+            NoPause = noPause;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i].ToLowerInvariant();
                 string v = i + 1 < args.Length ? args[i + 1] : null;
-                if (a == "--lang" && v != null) { i++; continue; }
-                passArgs.Add(args[i]);
-                if (a == "--device" && v != null) { Device = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--duree" && v != null) { DurationSec = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--auto-oc") RunMode = Mode.AutoOC;
-                else if (a == "--auto-uv") RunMode = Mode.AutoUV;
-                else if (a == "--manuel" || a == "--manual") RunMode = Mode.Manual;
-                else if (a == "--nopause") NoPause = true;
-                else if (a == "--noelevate") NoElevate = true;
-                else if (a == "-h" || a == "--help" || a == "/?")
-                {
-                    Console.WriteLine("GpuOC [--auto-oc | --auto-uv | --manuel] [--lang fr|en] [--device N] [--duree s] [--nopause]");
-                    return 0;
-                }
+                if (v == null) continue;
+                if (a == "--device") { Device = int.Parse(v); i++; }
+                else if (a == "--duree" || a == "--duration") { DurationSec = int.Parse(v); i++; }
             }
             RestorePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "gpuoc_a_restaurer.txt");
-
-            if (RunMode == Mode.None && !Console.IsInputRedirected)
+            if (Settings.Gaming)
             {
-                while (true)
-                {
-                    Con.SafeClear();
-                    Con.Say(T("GpuOC — overclock & undervolt du GPU (core)", "GpuOC — GPU core overclock & undervolt"), ConsoleColor.Cyan);
-                    Console.WriteLine();
-                    Nv.Init(null, Device);
-                    Status.Print(1);
-                    Console.WriteLine();
-                    Console.WriteLine(T("  [1] Auto OVERCLOCK : trouve l'offset core max stable (6 à 8 min)",
-                                        "  [1] Auto OVERCLOCK: finds the highest stable core offset (6-8 min)"));
-                    Console.WriteLine(T("  [2] Auto UNDERVOLT : même fréquence avec moins de tension et de conso,",
-                                        "  [2] Auto UNDERVOLT: same clock with less voltage and power,"));
-                    Console.WriteLine(T("                       puis plus de perf à conso égale (8 à 12 min)",
-                                        "                      then more performance at the same power (8-12 min)"));
-                    Console.WriteLine(T("  [3] MANUEL         : tu choisis l'offset et la fréquence max avec les flèches, le test tourne en continu",
-                                        "  [3] MANUAL         : pick the offset and max clock with the arrow keys, the test runs continuously"));
-                    Console.WriteLine(T("  [L] Language: English", "  [L] Langue : français"));
-                    Console.WriteLine();
-                    Con.Say(T("Avant de commencer : dans Afterburner, clique sur Reset (sinon son OC/sa courbe s'ajoute au test).",
-                              "Before starting: click Reset in Afterburner (otherwise its OC/curve adds to the test)."), ConsoleColor.Yellow);
-                    Console.Write(T("Choix : ", "Choice: "));
-                    char k = Con.Ask("123L");
-                    if (k == 'L') { Lang.Toggle(); continue; }
-                    RunMode = k == '1' ? Mode.AutoOC : k == '2' ? Mode.AutoUV : Mode.Manual;
-                    passArgs.Add(RunMode == Mode.AutoOC ? "--auto-oc" : RunMode == Mode.AutoUV ? "--auto-uv" : "--manuel");
-                    break;
-                }
-            }
-            if (RunMode == Mode.None) RunMode = Mode.Manual;
-
-            if (!Admin.IsAdmin() && !NoElevate)
-            {
-                if (Admin.RelaunchElevated(passArgs)) return 0;
-                Con.Say(T("GpuOC a besoin des droits administrateur pour changer les fréquences, et la demande a été refusée.",
-                          "GpuOC needs administrator rights to change clocks, and the request was refused."), ConsoleColor.Red);
-                Con.Pause(NoPause);
-                return 1;
+                // Mode Standard : chaque palier contient une phase lourde (mesure) puis une phase "jeu" plus longue.
+                StepSec = 25; FineSec = 35; ConfirmSec = 120; UvConfirmSec = 90;
             }
 
             SetConsoleCtrlHandler(CtrlHandler, true);
@@ -202,6 +175,7 @@ namespace GpuOC
             finally
             {
                 Cleanup();
+                SetConsoleCtrlHandler(CtrlHandler, false);
             }
             if (Touched)
                 Con.Say(T("ATTENTION : les réglages d'origine n'ont pas pu être restaurés. Redémarre le PC.",
@@ -217,6 +191,8 @@ namespace GpuOC
             CheckPendingRestore();
             Preflight();
             Console.WriteLine(T("Compilation du stress test et calibration...", "Compiling the stress test and calibrating..."));
+            // Pauses de quelques ms entre les "images" de la charge jeu : il faut un timer Windows à 1 ms.
+            try { TimerRes = timeBeginPeriod(1) == 0; } catch { }
             AllocResources();
             LoadStockCurve();
 
@@ -268,6 +244,11 @@ namespace GpuOC
                 return;
             }
             OrigOffset = off; OffMin = min; OffMax = max; CurOff = off; CurCap = 0;
+            if (UseMem)
+            {
+                int mrc = Nv.GetMemOffset(out OrigMem, out min, out max);
+                if (mrc != 0) throw new Exception(T("Impossible de lire l'offset mémoire (", "Cannot read the memory offset (") + Nv.Err(mrc) + ").");
+            }
             if (!Admin.IsAdmin()) rc = 4;
             else rc = Nv.SetOffset(Nv.CLK_GRAPHICS, off);
             if (rc != 0)
@@ -297,10 +278,60 @@ namespace GpuOC
             sb.AppendLine(".version 6.0");
             sb.AppendLine(".target sm_50");
             sb.AppendLine(".address_size 64");
-            sb.AppendLine(".visible .entry stress(.param .u64 p_out, .param .u32 p_iters)");
+            EmitKernel(sb, "stress", false);
+            EmitKernel(sb, "game", true);
+            EmitCompare(sb);
+            return sb.ToString();
+        }
+
+        // Comparaison de deux tampons VRAM (mots de 64 bits) sur le GPU : compte les différences dans *p_cnt.
+        static void EmitCompare(StringBuilder sb)
+        {
+            sb.AppendLine(".visible .entry cmp(.param .u64 p_a, .param .u64 p_b, .param .u64 p_n, .param .u64 p_cnt)");
+            sb.AppendLine("{");
+            sb.AppendLine(".reg .pred %p<3>;");
+            sb.AppendLine(".reg .b32 %r<8>;");
+            sb.AppendLine(".reg .b64 %rd<16>;");
+            sb.AppendLine("ld.param.u64 %rd1, [p_a];");
+            sb.AppendLine("ld.param.u64 %rd2, [p_b];");
+            sb.AppendLine("ld.param.u64 %rd3, [p_n];");
+            sb.AppendLine("ld.param.u64 %rd4, [p_cnt];");
+            sb.AppendLine("cvta.to.global.u64 %rd1, %rd1;");
+            sb.AppendLine("cvta.to.global.u64 %rd2, %rd2;");
+            sb.AppendLine("cvta.to.global.u64 %rd4, %rd4;");
+            sb.AppendLine("mov.u32 %r1, %ctaid.x;");
+            sb.AppendLine("mov.u32 %r2, %ntid.x;");
+            sb.AppendLine("mov.u32 %r3, %tid.x;");
+            sb.AppendLine("mov.u32 %r4, %nctaid.x;");
+            sb.AppendLine("cvt.u64.u32 %rd6, %r3;");
+            sb.AppendLine("mad.wide.u32 %rd5, %r1, %r2, %rd6;");
+            sb.AppendLine("mul.wide.u32 %rd7, %r4, %r2;");
+            sb.AppendLine("$C_loop:");
+            sb.AppendLine("setp.ge.u64 %p1, %rd5, %rd3;");
+            sb.AppendLine("@%p1 bra $C_end;");
+            sb.AppendLine("shl.b64 %rd8, %rd5, 3;");
+            sb.AppendLine("add.s64 %rd9, %rd1, %rd8;");
+            sb.AppendLine("add.s64 %rd10, %rd2, %rd8;");
+            sb.AppendLine("ld.global.u64 %rd11, [%rd9];");
+            sb.AppendLine("ld.global.u64 %rd12, [%rd10];");
+            sb.AppendLine("setp.ne.u64 %p2, %rd11, %rd12;");
+            sb.AppendLine("@%p2 atom.global.add.u32 %r5, [%rd4], 1;");
+            sb.AppendLine("add.s64 %rd5, %rd5, %rd7;");
+            sb.AppendLine("bra $C_loop;");
+            sb.AppendLine("$C_end:");
+            sb.AppendLine("ret;");
+            sb.AppendLine("}");
+        }
+
+        // stress : FMA pures (mode historique). game : mêmes FMA + une chaîne entière (ALU entières en plus,
+        // comme un vrai jeu qui mélange les unités). Les deux sont déterministes : 1 bit faux change le résultat.
+        static void EmitKernel(StringBuilder sb, string name, bool game)
+        {
+            sb.AppendLine(".visible .entry " + name + "(.param .u64 p_out, .param .u32 p_iters)");
             sb.AppendLine("{");
             sb.AppendLine(".reg .pred %p<2>;");
             sb.AppendLine(".reg .b32 %r<12>;");
+            sb.AppendLine(".reg .b32 %h<4>;");
             sb.AppendLine(".reg .f32 %f<40>;");
             sb.AppendLine(".reg .b64 %rd<5>;");
             sb.AppendLine("ld.param.u64 %rd1, [p_out];");
@@ -321,6 +352,7 @@ namespace GpuOC
                 sb.AppendLine("fma.rn.f32 %f" + k + ", %f" + k + ", 0f33E66666, 0fBF666666;");
             }
             sb.AppendLine("mov.u32 %r8, 0;");
+            if (game) sb.AppendLine("mov.u32 %h1, %r6;");
             sb.AppendLine("setp.eq.u32 %p1, %r1, 0;");
             sb.AppendLine("@%p1 bra $L_end;");
             sb.AppendLine("$L_loop:");
@@ -330,7 +362,15 @@ namespace GpuOC
                     // x = 1 - 1.99 * x * x   (suite chaotique : une erreur se propage et change tout)
                     sb.AppendLine("mul.rn.f32 %f" + (10 + k) + ", %f" + k + ", 0fBFFEB852;");
                     sb.AppendLine("fma.rn.f32 %f" + k + ", %f" + (10 + k) + ", %f" + k + ", 0f3F800000;");
+                    if (game && (k & 1) == 0)
+                    {
+                        // hachage entier (LCG + xorshift) : toute erreur se propage aussi
+                        sb.AppendLine("mad.lo.u32 %h1, %h1, 1664525, 1013904223;");
+                        sb.AppendLine("shr.u32 %h2, %h1, 13;");
+                        sb.AppendLine("xor.b32 %h1, %h1, %h2;");
+                    }
                 }
+            if (game) sb.AppendLine("add.u32 %h1, %h1, %r8;");
             sb.AppendLine("add.u32 %r8, %r8, 1;");
             sb.AppendLine("setp.lt.u32 %p1, %r8, %r1;");
             sb.AppendLine("@%p1 bra $L_loop;");
@@ -340,10 +380,15 @@ namespace GpuOC
             sb.AppendLine("cvta.to.global.u64 %rd2, %rd1;");
             sb.AppendLine("mul.wide.u32 %rd3, %r5, 4;");
             sb.AppendLine("add.s64 %rd4, %rd2, %rd3;");
-            sb.AppendLine("st.global.f32 [%rd4], %f20;");
+            if (game)
+            {
+                sb.AppendLine("mov.b32 %r9, %f20;");
+                sb.AppendLine("xor.b32 %r9, %r9, %h1;");
+                sb.AppendLine("st.global.u32 [%rd4], %r9;");
+            }
+            else sb.AppendLine("st.global.f32 [%rd4], %f20;");
             sb.AppendLine("ret;");
             sb.AppendLine("}");
-            return sb.ToString();
         }
 
         static void AllocResources()
@@ -353,6 +398,8 @@ namespace GpuOC
             Cu.Check(Cu.cuCtxSetCurrent(ctx), "cuCtxSetCurrent");
             Module = Cu.LoadPtx(BuildPtx());
             Cu.Check(Cu.cuModuleGetFunction(out Fn, Module, "stress"), "cuModuleGetFunction");
+            Cu.Check(Cu.cuModuleGetFunction(out FnGame, Module, "game"), "cuModuleGetFunction game");
+            Cu.Check(Cu.cuModuleGetFunction(out FnCmp, Module, "cmp"), "cuModuleGetFunction cmp");
             HeavyBlocks = (uint)Math.Max(1, SmCount * 4);
             LightBlocks = (uint)Math.Max(1, SmCount / 4);
             ulong bytes = HeavyBlocks * BlockThreads * 4UL;
@@ -367,8 +414,45 @@ namespace GpuOC
                 ParamArr = Marshal.AllocHGlobal(16);
                 Marshal.WriteIntPtr(ParamArr, 0, ParamOut);
                 Marshal.WriteIntPtr(ParamArr, 8, ParamIters);
+                CmpVals = Marshal.AllocHGlobal(32);
+                CmpArr = Marshal.AllocHGlobal(32);
+                for (int i = 0; i < 4; i++) Marshal.WriteIntPtr(CmpArr, i * 8, CmpVals + i * 8);
+                HostCnt = Marshal.AllocHGlobal(8);
             }
             Marshal.WriteInt64(ParamOut, (long)OutBuf);
+            if (Settings.Gaming) AllocGameMemory();
+        }
+
+        // Deux tampons VRAM (jusqu'à 256 Mo chacun) : la charge jeu les copie entre deux rafales de calcul,
+        // comme un jeu qui lit textures et buffers ; la copie est vérifiée sur le GPU (kernel cmp).
+        static void AllocGameMemory()
+        {
+            ulong free, total;
+            Cu.Check(Cu.cuMemGetInfo_v2(out free, out total), "cuMemGetInfo");
+            ulong size = Math.Min(256UL << 20, free / 6) & ~((1UL << 20) - 1);
+            if (size < (16UL << 20)) return;   // trop peu de VRAM libre : charge jeu sans copies
+            Cu.Check(Cu.cuMemAlloc_v2(out MemA, size), "alloc game A");
+            Cu.Check(Cu.cuMemAlloc_v2(out MemB, size), "alloc game B");
+            Cu.Check(Cu.cuMemAlloc_v2(out MemCnt, 8), "alloc game cnt");
+            MemWords = size / 8;
+            const int piece = 1 << 20;
+            IntPtr h = Marshal.AllocHGlobal(piece);
+            try
+            {
+                var rnd = new Random(77);
+                var buf = new byte[piece];
+                for (ulong off = 0; off < size; off += piece)
+                {
+                    rnd.NextBytes(buf);
+                    Marshal.Copy(buf, 0, h, piece);
+                    Cu.Check(Cu.cuMemcpyHtoD_v2(MemA + off, h, piece), "upload game A");
+                }
+            }
+            finally { Marshal.FreeHGlobal(h); }
+            Marshal.WriteInt64(CmpVals, 0, (long)MemA);
+            Marshal.WriteInt64(CmpVals, 8, (long)MemB);
+            Marshal.WriteInt64(CmpVals, 16, (long)MemWords);
+            Marshal.WriteInt64(CmpVals, 24, (long)MemCnt);
         }
 
         static void FreeResources()
@@ -378,6 +462,9 @@ namespace GpuOC
             if (EvStop != IntPtr.Zero) { Cu.cuEventDestroy_v2(EvStop); EvStop = IntPtr.Zero; }
             if (HostOut != IntPtr.Zero) { Cu.cuMemFreeHost(HostOut); HostOut = IntPtr.Zero; }
             if (OutBuf != 0) { Cu.cuMemFree_v2(OutBuf); OutBuf = 0; }
+            if (MemA != 0) { Cu.cuMemFree_v2(MemA); MemA = 0; }
+            if (MemB != 0) { Cu.cuMemFree_v2(MemB); MemB = 0; }
+            if (MemCnt != 0) { Cu.cuMemFree_v2(MemCnt); MemCnt = 0; }
             if (Module != IntPtr.Zero) { Cu.cuModuleUnload(Module); Module = IntPtr.Zero; }
             if (CtxRetained) { Cu.cuDevicePrimaryCtxRelease_v2(CudaDev); CtxRetained = false; }
         }
@@ -408,32 +495,57 @@ namespace GpuOC
             try { FreeResources(); } catch { }
             Restore();
             Nv.Shutdown();
-            if (ParamArr != IntPtr.Zero) { Marshal.FreeHGlobal(ParamArr); Marshal.FreeHGlobal(ParamOut); Marshal.FreeHGlobal(ParamIters); ParamArr = IntPtr.Zero; }
+            if (ParamArr != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(ParamArr); Marshal.FreeHGlobal(ParamOut); Marshal.FreeHGlobal(ParamIters);
+                Marshal.FreeHGlobal(CmpVals); Marshal.FreeHGlobal(CmpArr); Marshal.FreeHGlobal(HostCnt);
+                ParamArr = IntPtr.Zero;
+            }
+            if (TimerRes) { try { timeEndPeriod(1); } catch { } TimerRes = false; }
             try { Console.CursorVisible = true; Console.ResetColor(); } catch { }
         }
 
         // ---------- lancement & vérification ----------
         static float Launch(bool light, out long errors)
         {
-            uint blocks = light ? LightBlocks : HeavyBlocks;
-            Marshal.WriteInt32(ParamIters, Iters);
+            return LaunchK(Fn, light ? LightBlocks : HeavyBlocks, Iters, Reference, out errors);
+        }
+
+        // Lance un kernel (stress ou game) et compare sa sortie à la référence (le résultat d'un thread ne dépend
+        // que de son index : la référence calculée avec tous les blocs vaut aussi pour moins de blocs).
+        static float LaunchK(IntPtr fn, uint blocks, int iters, int[] reference, out long errors)
+        {
+            Marshal.WriteInt32(ParamIters, iters);
             Cu.Check(Cu.cuEventRecord(EvStart, IntPtr.Zero), "eventRecord");
-            Cu.Check(Cu.cuLaunchKernel(Fn, blocks, 1, 1, BlockThreads, 1, 1, 0, IntPtr.Zero, ParamArr, IntPtr.Zero), "launch");
+            Cu.Check(Cu.cuLaunchKernel(fn, blocks, 1, 1, BlockThreads, 1, 1, 0, IntPtr.Zero, ParamArr, IntPtr.Zero), "launch");
             Cu.Check(Cu.cuEventRecord(EvStop, IntPtr.Zero), "eventRecord");
             Cu.Check(Cu.cuEventSynchronize(EvStop), "kernel");
             float ms; Cu.Check(Cu.cuEventElapsedTime(out ms, EvStart, EvStop), "elapsed");
             int n = (int)(blocks * BlockThreads);
             Cu.Check(Cu.cuMemcpyDtoH_v2(HostOut, OutBuf, (ulong)n * 4), "download");
-            errors = Reference == null ? 0 : Compare(n);
+            errors = reference == null ? 0 : Compare(n, reference);
             return ms;
         }
 
-        static unsafe long Compare(int n)
+        static unsafe long Compare(int n, int[] reference)
         {
             int* p = (int*)HostOut;
             long e = 0;
-            for (int i = 0; i < n; i++) if (p[i] != Reference[i]) e++;
+            for (int i = 0; i < n; i++) if (p[i] != reference[i]) e++;
             return e;
+        }
+
+        static int[] TakeReference(IntPtr fn, int iters)
+        {
+            long e;
+            int n = (int)(HeavyBlocks * BlockThreads);
+            LaunchK(fn, HeavyBlocks, iters, null, out e);
+            var r = new int[n];
+            Marshal.Copy(HostOut, r, 0, n);
+            LaunchK(fn, HeavyBlocks, iters, r, out e);
+            if (e > 0) throw new Exception(T("Résultats différents dès le départ (" + e + " erreurs) : un OC instable est déjà appliqué par un autre outil ?",
+                                             "Results differ from the start (" + e + " errors): an unstable OC is already applied by another tool?"));
+            return r;
         }
 
         static void Calibrate()
@@ -446,14 +558,113 @@ namespace GpuOC
                 float ms = Launch(false, out e);
                 Iters = (int)Math.Max(16, Math.Min(1 << 22, Iters * 60.0 / Math.Max(ms, 0.5)));
             }
-            int n = (int)(HeavyBlocks * BlockThreads);
-            Launch(false, out e);
-            Reference = new int[n];
-            Marshal.Copy(HostOut, Reference, 0, n);
-            Launch(false, out e);
-            if (e > 0) throw new Exception(T("Résultats différents dès le départ (" + e + " erreurs) : un OC instable est déjà appliqué ? Clique sur Reset dans Afterburner.",
-                                             "Results differ from the start (" + e + " errors): an unstable OC is already applied? Click Reset in Afterburner."));
+            Reference = TakeReference(Fn, Iters);
+
+            // Charge jeu : kernel court (~2 ms, une "rafale" d'image) et sa propre référence.
+            ItersShort = Math.Max(8, Iters / 30);
+            for (int i = 0; i < 4; i++)
+            {
+                float ms = LaunchK(FnGame, HeavyBlocks, ItersShort, null, out e);
+                ItersShort = (int)Math.Max(8, Math.Min(1 << 20, ItersShort * 2.0 / Math.Max(ms, 0.05)));
+            }
+            RefGame = TakeReference(FnGame, ItersShort);
+            if (CheckMem() > 0)
+                throw new Exception(T("Copie VRAM corrompue dès le départ : un OC mémoire instable est déjà appliqué par un autre outil ?",
+                                      "VRAM copy corrupted from the start: an unstable memory OC is already applied by another tool?"));
         }
+
+        // ---------- charge "jeu" (mode Standard) ----------
+        // Un benchmark comme Time Spy ou un jeu ne tient pas la puissance max en continu : chaque image est une rafale
+        // de travail de taille variable suivie d'une courte pause, la charge change d'une scène à l'autre, et la
+        // mémoire travaille en même temps que le core. Pendant les creux, le GPU remonte sur les points hauts de sa
+        // courbe tension/fréquence ; à la rafale suivante, l'appel de courant brutal fait chuter la tension. C'est là
+        // que casse un OC "stable" sous charge constante (FurMark), qui reste limité par la puissance et ne
+        // teste jamais ces transitions.
+        static void NewScene()
+        {
+            SceneSpike = Rnd.NextDouble() < 0.18;
+            if (SceneSpike) { SceneFrames = 1; return; }
+            double[] fps = { 60, 75, 90, 120, 144, 165, 240 };
+            SceneFrameMs = 1000.0 / fps[Rnd.Next(fps.Length)];
+            SceneLoad = 0.45 + 0.5 * Rnd.NextDouble();   // part de l'image occupée par le GPU : 45 à 95 %
+            int lo = (int)LightBlocks, hi = (int)HeavyBlocks;
+            SceneMinBlocks = (uint)Math.Max(1, lo + Rnd.Next(Math.Max(1, hi - lo)));
+            SceneFrames = Math.Max(4, (int)(1500 / SceneFrameMs * (0.5 + Rnd.NextDouble())));   // scènes de 0,75 à 2,25 s
+        }
+
+        static void Wait(double ms)
+        {
+            if (ms <= 0) return;
+            var sw = Stopwatch.StartNew();
+            if (ms > 2.5) Thread.Sleep((int)(ms - 1.5));
+            while (sw.Elapsed.TotalMilliseconds < ms) Thread.SpinWait(64);
+        }
+
+        // Copie A -> B puis comparaison sur le GPU : nombre de mots de 64 bits différents.
+        static long CheckMem()
+        {
+            if (MemA == 0) return 0;
+            Cu.Check(Cu.cuMemcpyDtoDAsync_v2(MemB, MemA, MemWords * 8, IntPtr.Zero), "copy game");
+            Cu.Check(Cu.cuMemsetD32_v2(MemCnt, 0, 1), "memset");
+            Cu.Check(Cu.cuLaunchKernel(FnCmp, (uint)Math.Max(1, SmCount * 4), 1, 1, 256, 1, 1, 0, IntPtr.Zero, CmpArr, IntPtr.Zero), "cmp");
+            Cu.Check(Cu.cuMemcpyDtoH_v2(HostCnt, MemCnt, 4), "cmp result");
+            return (uint)Marshal.ReadInt32(HostCnt);
+        }
+
+        static Sample DoGameSample()
+        {
+            double clkMax = 0, kms = 0, work = 0;
+            long errs = 0, e;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < SampleMs)
+            {
+                if (SceneFrames <= 0) NewScene();
+                SceneFrames--;
+                if (SceneSpike)
+                {
+                    // Long creux (le GPU remonte au boost max) puis pleine charge d'un coup : le pire transitoire.
+                    Wait(250 + Rnd.Next(200));
+                    var burst = Stopwatch.StartNew();
+                    while (burst.ElapsedMilliseconds < 120)
+                    {
+                        kms += LaunchK(FnGame, HeavyBlocks, ItersShort, RefGame, out e);
+                        errs += e;
+                        work += HeavyBlocks * (double)BlockThreads * ItersShort;
+                    }
+                    clkMax = Math.Max(clkMax, Nv.GpuClock());
+                    continue;
+                }
+                var frame = Stopwatch.StartNew();
+                double busy = SceneFrameMs * SceneLoad * (0.8 + 0.4 * Rnd.NextDouble());
+                bool copied = false;
+                do
+                {
+                    uint blocks = (uint)Rnd.Next((int)SceneMinBlocks, (int)HeavyBlocks + 1);
+                    if (MemA != 0 && !copied && Rnd.NextDouble() < 0.6)
+                    {
+                        Cu.Check(Cu.cuMemcpyDtoDAsync_v2(MemB, MemA, MemWords * 8, IntPtr.Zero), "copy game");
+                        copied = true;
+                    }
+                    kms += LaunchK(FnGame, blocks, ItersShort, RefGame, out e);
+                    errs += e;
+                    work += blocks * (double)BlockThreads * ItersShort;
+                } while (frame.Elapsed.TotalMilliseconds < busy);
+                clkMax = Math.Max(clkMax, Nv.GpuClock());
+                Wait(SceneFrameMs - frame.Elapsed.TotalMilliseconds);
+            }
+            long memErr = CheckMem();
+            return new Sample
+            {
+                Tflops = kms > 0 ? work * FlopsPerIter / (kms / 1000.0) / 1e12 : 0,
+                Clk = clkMax,                 // fréquence crête atteinte : c'est elle qui compte pour la stabilité
+                Pwr = Nv.PowerW(),
+                Errors = errs + memErr,
+                MemErrors = memErr
+            };
+        }
+
+        // Phase "légère" d'un palier : 1/4 des SM en continu (Stress test) ou charge jeu (Standard).
+        static Sample LightSample() { return Settings.Gaming ? DoGameSample() : DoSample(true); }
 
         static Sample DoSample(bool light)
         {
@@ -485,15 +696,22 @@ namespace GpuOC
             if (!light) LastHeavyClk = s.Clk;
             int t = Nv.Temp();
             if (t > Cur.MaxTemp) Cur.MaxTemp = t;
+            if (s.MemErrors > 0)
+            {
+                Event(T("ERREURS VRAM (copie corrompue) à offset ", "VRAM ERRORS (corrupted copy) at offset ") + Sign(Cur.Off) + CapText(Cur.Cap) +
+                      (UseMem ? " / VRAM " + Sign(ChainMem) : "") + " (" + s.MemErrors + T(" mots)", " words)"));
+                TotalMemErrors += s.MemErrors;
+            }
+            if (s.Errors > s.MemErrors && Cur.Errors == 0)
+                Event(T("ERREURS DE CALCUL à offset ", "COMPUTE ERRORS at offset ") + Sign(Cur.Off) + CapText(Cur.Cap) + " (" + (s.Errors - s.MemErrors) + ")");
             if (s.Errors > 0)
             {
-                if (Cur.Errors == 0) Event(T("ERREURS DE CALCUL à offset ", "COMPUTE ERRORS at offset ") + Sign(Cur.Off) + CapText(Cur.Cap) + " (" + s.Errors + ")");
                 Cur.Errors += s.Errors;
                 TotalErrors += s.Errors;
             }
             if (Log != null)
                 Log.WriteLine(string.Format(CultureInfo.InvariantCulture, "{0:HH:mm:ss.fff},{1},{2},{3},{4:F3},{5:F0},{6:F1},{7},{8}",
-                    DateTime.Now, Cur.Off, Cur.Cap, light ? "light" : "heavy", s.Tflops, s.Clk, s.Pwr, t, s.Errors));
+                    DateTime.Now, Cur.Off, Cur.Cap, light ? (Settings.Gaming ? "game" : "light") : "heavy", s.Tflops, s.Clk, s.Pwr, t, s.Errors));
             if (Settle > 0) { Settle--; return; }
             if (light) { Cur.LClk.Add(s.Clk); Cur.LPwr.Add(s.Pwr); }
             else { Cur.Perf.Add(s.Tflops); Cur.Clk.Add(s.Clk); Cur.Pwr.Add(s.Pwr); }
@@ -514,8 +732,14 @@ namespace GpuOC
             {
                 if (!Touched)
                 {
-                    File.WriteAllText(RestorePath, OrigOffset.ToString(CultureInfo.InvariantCulture));
+                    File.WriteAllText(RestorePath, OrigOffset.ToString(CultureInfo.InvariantCulture) +
+                                                   (UseMem ? " " + OrigMem.ToString(CultureInfo.InvariantCulture) : ""));
                     Touched = true;
+                    if (UseMem)
+                    {
+                        int mrc = Nv.SetMemOffset(ChainMem);
+                        if (mrc != 0) throw new Exception(T("Impossible d'appliquer l'offset mémoire ", "Cannot apply memory offset ") + ChainMem + " : " + Nv.Err(mrc));
+                    }
                 }
                 if (off != CurOff)
                 {
@@ -552,12 +776,13 @@ namespace GpuOC
                 if (!Touched) return;
                 int a = Nv.SetOffset(Nv.CLK_GRAPHICS, OrigOffset);
                 Nv.ResetGpuLockedClocks();
+                if (UseMem && Nv.SetMemOffset(OrigMem) != 0) a = -1;
                 if (a == 0)
                 {
                     Touched = false;
                     CurOff = OrigOffset; CurCap = 0;
                     TryDelete(RestorePath);
-                    if (Log != null) Log.WriteLine("# original settings restored (offset " + OrigOffset + ", clock lock removed)");
+                    if (Log != null) Log.WriteLine("# original settings restored (offset " + OrigOffset + ", clock lock removed" + (UseMem ? ", memory offset " + OrigMem : "") + ")");
                 }
             }
         }
@@ -565,13 +790,17 @@ namespace GpuOC
         static void CheckPendingRestore()
         {
             if (!File.Exists(RestorePath)) return;
-            int v;
+            int v, m = int.MinValue;
             string txt = "";
             try { txt = File.ReadAllText(RestorePath).Trim(); } catch { }
-            if (!int.TryParse(txt, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) { TryDelete(RestorePath); return; }
+            // format : "<offset core> [<offset mémoire>]" (le second seulement si un Full auto avait appliqué la VRAM)
+            var parts = txt.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) { TryDelete(RestorePath); return; }
+            if (parts.Length > 1 && !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out m)) m = int.MinValue;
             if (Nv.SetOffset(Nv.CLK_GRAPHICS, v) == 0)
             {
                 Nv.ResetGpuLockedClocks();
+                if (m != int.MinValue) Nv.SetMemOffset(m);
                 TryDelete(RestorePath);
                 Event(T("Un test précédent s'était mal terminé : réglages d'origine restaurés.", "A previous test ended badly: original settings restored."));
             }
@@ -593,9 +822,10 @@ namespace GpuOC
                 while (!Quit && sw.Elapsed.TotalSeconds < seconds)
                 {
                     HandleKeys();
-                    bool light = sw.Elapsed.TotalSeconds >= seconds * 0.6;
+                    // Stress test : 60 % lourd puis 40 % léger. Standard : 35 % lourd (mesure) puis 65 % charge jeu.
+                    bool light = sw.Elapsed.TotalSeconds >= seconds * (Settings.Gaming ? 0.35 : 0.6);
                     if (light != LightPhase) { LightPhase = light; Settle = 2; }
-                    Record(DoSample(light), light);
+                    Record(light ? LightSample() : DoSample(false), light);
                     Render();
                 }
                 return true;
@@ -628,6 +858,7 @@ namespace GpuOC
         static string VoltText(double v) { return double.IsNaN(v) ? "?" : v.ToString("F0") + " mV"; }
         static string Sign(int v) { return (v >= 0 ? "+" : "") + v; }
         static string CapText(int cap) { return cap > 0 ? T(", max ", ", max ") + cap + " MHz" : ""; }
+        static string MemText() { return UseMem ? T("  + VRAM : offset driver ", "  + VRAM: driver offset ") + Sign(ChainMem) : ""; }
         static int Floor15(double v) { return (int)(Math.Floor(v / 15.0) * 15); }
 
         static string Info(Cfg c)
@@ -708,9 +939,9 @@ namespace GpuOC
                     int rec = Math.Max(0, lastGood - 30);
                     var tested = FindCfg(lastGood, 0);
                     Results.Add(new Result { Off = rec, Cap = 0, Tested = tested,
-                        Label = T("OC recommandé (marge -30 pour les jeux) : offset core ", "Recommended OC (-30 margin for games): core offset ") + Sign(rec) });
+                        Label = T("OC recommandé (marge -30 pour les jeux) : offset core ", "Recommended OC (-30 margin for games): core offset ") + Sign(rec) + MemText() });
                     Results.Add(new Result { Off = lastGood, Cap = 0, Tested = tested,
-                        Label = T("OC max stable au test : offset core ", "Max OC stable in the test: core offset ") + Sign(lastGood) });
+                        Label = T("OC max stable au test : offset core ", "Max OC stable in the test: core offset ") + Sign(lastGood) + MemText() });
                 }
                 Render();
             }
@@ -824,11 +1055,11 @@ namespace GpuOC
                     int xm = Math.Max(0, xuv - 30);
                     Results.Add(new Result { Off = xm, Cap = F, Tested = FindCfg(xuv, F),
                         Label = string.Format(T("UV économie : {0} MHz @ ~{1} (offset {2}, marge -30)", "UV eco: {0} MHz @ ~{1} (offset {2}, -30 margin)"),
-                                              F, VoltText(Volt(xm, F)), Sign(xm)) });
+                                              F, VoltText(Volt(xm, F)), Sign(xm)) + MemText() });
                     if (capPerf > F)
                         Results.Add(new Result { Off = xperf, Cap = capPerf, Tested = FindCfg(xperf, capPerf),
                             Label = string.Format(T("UV + OC : {0} MHz @ ~{1} (offset {2}, marge -30)", "UV + OC: {0} MHz @ ~{1} (offset {2}, -30 margin)"),
-                                                  capPerf, VoltText(Volt(xperf, capPerf)), Sign(xperf)) });
+                                                  capPerf, VoltText(Volt(xperf, capPerf)), Sign(xperf)) + MemText() });
                 }
                 Render();
             }
@@ -851,9 +1082,9 @@ namespace GpuOC
                     int o, mn, mx;
                     if (Nv.GetOffset(Nv.CLK_GRAPHICS, out o, out mn, out mx) == 0 && o != CurOff) { CurOff = o; Cur = GetCfg(o, 0); Settle = 3; }
                 }
-                bool light = cycle.Elapsed.TotalSeconds % 12.0 >= 8.0;
+                bool light = cycle.Elapsed.TotalSeconds % 12.0 >= (Settings.Gaming ? 4.0 : 8.0);
                 if (light != LightPhase) { LightPhase = light; Settle = Math.Max(Settle, 2); }
-                try { Record(DoSample(light), light); }
+                try { Record(light ? LightSample() : DoSample(false), light); }
                 catch (CudaException ex) { OnCrash(ex); Cur = GetCfg(CurOff, CurCap); }
                 Render();
             }
@@ -953,7 +1184,7 @@ namespace GpuOC
             var lines = new List<string>();
             colors = new List<ConsoleColor>();
             lines.Add(string.Format("{0,7}  {1,6}  {2,9}  {3,9}  {4,8}  {5,7}  {6,7}  {7,7}  {8,7}  {9,7}  {10,4}  {11}",
-                "Offset", T("Max", "Cap"), T("MHz charge", "MHz load"), T("MHz léger", "MHz light"), T("~Tension", "~Voltage"),
+                "Offset", T("Max", "Cap"), T("MHz charge", "MHz load"), Settings.Gaming ? T("MHz jeu", "MHz game") : T("MHz léger", "MHz light"), T("~Tension", "~Voltage"),
                 "TFLOPS", "Δperf", T("Conso W", "Power W"), T("Δconso", "Δpower"), "GFLOP/W", "°C", "Verdict"));
             colors.Add(ConsoleColor.White);
             foreach (var r in rows)
@@ -971,14 +1202,18 @@ namespace GpuOC
         {
             var rows = Analyze();
             string mode = RunMode == Mode.AutoOC ? "AUTO OVERCLOCK" : RunMode == Mode.AutoUV ? "AUTO UNDERVOLT" : T("MANUEL", "MANUAL") + (ReadOnly ? T(" (lecture seule)", " (read-only)") : "");
-            Con.L("GpuOC — " + GpuName + "  |  " + SmCount + " SM  |  " + mode, ConsoleColor.Cyan);
+            Con.L("GpuOC — " + GpuName + "  |  " + SmCount + " SM  |  " + mode + "  |  " + Settings.ModeName +
+                  (UseMem ? "  |  VRAM " + Sign(ChainMem) : ""), ConsoleColor.Cyan);
             Con.L(new string('─', 118), ConsoleColor.DarkCyan);
             if (RunMode != Mode.Manual)
             {
                 Con.L(string.Format(T("Étape : {0}    écoulé : {1}", "Step: {0}    elapsed: {1}"), Phase,
                     ((int)AutoTimer.Elapsed.TotalMinutes).ToString("00") + ":" + AutoTimer.Elapsed.Seconds.ToString("00")), ConsoleColor.Yellow);
-                Con.L(T("Ne lance rien sur le GPU et ne touche pas à Afterburner. [Q] = arrêter et restaurer les réglages d'origine.",
-                        "Don't run anything on the GPU and don't touch Afterburner. [Q] = stop and restore the original settings."));
+                Con.L(T("Ne lance rien sur le GPU pendant le test (Afterburner est fermé, ses réglages reviennent à la fin). [Q] = arrêter et restaurer.",
+                        "Don't run anything on the GPU during the test (Afterburner is closed, its settings come back at the end). [Q] = stop and restore."));
+                if (Settings.Gaming)
+                    Con.L(T("Chaque palier : charge lourde (mesure), puis charge jeu (rafales variables, creux, pics, copies VRAM).",
+                            "Each step: heavy load (measurement), then game-like load (variable bursts, idle gaps, spikes, VRAM copies)."), ConsoleColor.DarkGray);
             }
             else
             {
@@ -998,8 +1233,9 @@ namespace GpuOC
                 T("Réglage : offset {0}   fréquence max {1}   ~tension {2}   charge {3} : {4:F2} TFLOPS",
                   "Setting: offset {0}   max clock {1}   ~voltage {2}   {3} load: {4:F2} TFLOPS"),
                 Sign(CurOff), CurCap > 0 ? CurCap + " MHz" : "—", VoltText(Volt(CurOff, Last.Clk)),
-                LightPhase ? T("légère", "light") : T("lourde", "heavy"), Last.Tflops), ConsoleColor.White);
-            Con.L(T("Erreurs de calcul (total) : ", "Compute errors (total): ") + TotalErrors + (Stock == null ? T("    (courbe Afterburner introuvable : tension non estimée)", "    (Afterburner curve not found: voltage not estimated)") : ""),
+                LightPhase ? (Settings.Gaming ? T("jeu", "game") : T("légère", "light")) : T("lourde", "heavy"), Last.Tflops), ConsoleColor.White);
+            Con.L(T("Erreurs de calcul (total) : ", "Compute errors (total): ") + TotalErrors +
+                  (TotalMemErrors > 0 ? T(" (dont VRAM : ", " (VRAM: ") + TotalMemErrors + ")" : "") + (Stock == null ? T("    (courbe Afterburner introuvable : tension non estimée)", "    (Afterburner curve not found: voltage not estimated)") : ""),
                 TotalErrors > 0 ? ConsoleColor.Red : ConsoleColor.Gray);
             Con.L("");
             List<ConsoleColor> colors;
@@ -1023,8 +1259,13 @@ namespace GpuOC
             var rows = Analyze();
             var sb = new StringBuilder();
             sb.AppendLine(T("GpuOC — résultats", "GpuOC — results") + " — " + GpuName + " — " + DateTime.Now.ToString("yyyy-MM-dd HH:mm"));
-            sb.AppendLine(T("Charge = tous les SM (limitée par la puissance) ; léger = 1/4 des SM (boost max). Médianes par réglage.",
-                            "Load = all SMs (power-limited); light = 1/4 of the SMs (max boost). Medians per setting."));
+            sb.AppendLine(T("Mode d'OC : ", "OC mode: ") + Settings.ModeName + (UseMem ? T("   |   VRAM appliquée pendant le test : offset driver ", "   |   VRAM applied during the test: driver offset ") + Sign(ChainMem) : ""));
+            if (Settings.Gaming)
+                sb.AppendLine(T("Charge = tous les SM ; jeu = rafales variables façon jeu/benchmark (creux, pics, copies VRAM), fréquence crête. Médianes par réglage.",
+                                "Load = all SMs; game = game/benchmark-like variable bursts (idle gaps, spikes, VRAM copies), peak clock. Medians per setting."));
+            else
+                sb.AppendLine(T("Charge = tous les SM (limitée par la puissance) ; léger = 1/4 des SM (boost max). Médianes par réglage.",
+                                "Load = all SMs (power-limited); light = 1/4 of the SMs (max boost). Medians per setting."));
             sb.AppendLine();
             List<ConsoleColor> colors;
             foreach (var l in TableLines(rows, out colors)) sb.AppendLine(l);
@@ -1054,7 +1295,13 @@ namespace GpuOC
                 sb.AppendLine(T("Important : ce test est court. Joue 1 à 2 h avant de considérer un réglage comme stable ;",
                                 "Important: this test is short. Play for 1-2 h before calling a setting stable;"));
                 sb.AppendLine(T("en cas de crash en jeu, baisse l'offset de 15 à 30 MHz.", "if a game crashes, lower the offset by 15-30 MHz."));
+                if (!Settings.Gaming)
+                    sb.AppendLine(T("Mode Stress test : charge constante uniquement. Le réglage peut planter dans un jeu ou un benchmark à charge variable (Time Spy) : utilise le mode Standard pour jouer.",
+                                    "Stress test mode: constant load only. The setting may crash in a game or a variable-load benchmark (Time Spy): use Standard mode for gaming."));
             }
+            if (TotalMemErrors > 0)
+                sb.AppendLine(T("!!! Copies VRAM corrompues pendant la charge jeu (" + TotalMemErrors + " mots) : l'OC mémoire est trop haut pour ce test combiné.",
+                                "!!! Corrupted VRAM copies during the game load (" + TotalMemErrors + " words): the memory OC is too high for this combined test."));
             sb.AppendLine(Touched ? T("!!! Réglages d'origine NON restaurés : redémarre le PC.", "!!! Original settings NOT restored: reboot the PC.")
                                   : T("Réglages d'origine restaurés (offset ", "Original settings restored (offset ") + Sign(OrigOffset) + T(", sans verrouillage).", ", no clock lock)."));
             if (Events.Count > 0)
@@ -1103,7 +1350,14 @@ namespace GpuOC
                 var keys = CurveKeys(res.Off, res.Cap);
                 if (keys == null) continue;
                 var r = res;
-                cands.Add(new AbCandidate { Label = res.Label, Keys = keys, Verify = s => VerifyApplied(r) });
+                // Full auto : le même profil porte aussi l'OC VRAM (avec la vérification d'unité de VramOC).
+                AbCandidate mc = UseMem ? VramOC.Program.MemCandidate(ChainMem, "") : null;
+                if (mc != null) foreach (var kv in mc.Keys) keys[kv.Key] = kv.Value;
+                cands.Add(new AbCandidate
+                {
+                    Label = res.Label, Keys = keys,
+                    Verify = s => (mc != null ? mc.Verify(s) + "\n" : "") + VerifyApplied(r)
+                });
             }
             if (cands.Count == 0)
             {
@@ -1124,7 +1378,7 @@ namespace GpuOC
                 for (int i = 0; i < 40; i++)
                 {
                     bool l = i >= 24;
-                    var s = DoSample(l);
+                    var s = l ? LightSample() : DoSample(false);
                     errs += s.Errors;
                     if (i % 24 < 3) continue;
                     if (l) light.Add(s.Clk); else { heavy.Add(s.Clk); pwr.Add(s.Pwr); }

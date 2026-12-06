@@ -7,7 +7,7 @@
 //  - Manuel : tu montes la fréquence dans Afterburner, chaque palier est mesuré.
 //  - Auto   : le programme applique lui-même les offsets mémoire (admin), trouve la limite, restaure l'origine,
 //             puis propose de sauvegarder le résultat dans un profil MSI Afterburner.
-// Compilation : build.bat (csc.exe fourni avec Windows) — fichiers VramOC.cs + Common.cs.
+// Module du programme unique GpuOC.exe (lanceur : Main.cs). Compilation : build.bat.
 
 using System;
 using System.Collections.Generic;
@@ -64,7 +64,7 @@ namespace VramOC
 
         // --- paramètres ---
         static int BufMB = 512, Device = 0, SampleMs = 200, VerifySec = 30, MinSamples = 30, DurationSec = 0;
-        static bool NoPause, NoElevate, AutoMode, ManualForced;
+        static bool NoPause, AutoMode;
         const int SettleSamples = 3;
         const uint ClockTol = 3;
 
@@ -118,74 +118,30 @@ namespace VramOC
             return false;
         }
 
-        static int Main(string[] args)
-        {
-            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
-            CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
-            Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
-            Lang.Init(args);
+        // Infos pour l'enchaînement "Full auto" (VRAM puis core) : offset mémoire conseillé pour jouer, -1 = pas de résultat.
+        public static int ChainDaily = -1;
+        public static bool WasInterrupted { get { return Interrupted || Quit; } }
+        static bool Chained;
 
-            var passArgs = new List<string>();
+        // Point d'entrée appelé par le lanceur (Main.cs). auto = mode auto ; chained = étape VRAM du Full auto
+        // (pas de sauvegarde Afterburner ni de pause : le core prend la suite).
+        public static int Entry(string[] args, bool auto, bool chained, bool noPause)
+        {
+            AutoMode = auto; Chained = chained; NoPause = noPause;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i].ToLowerInvariant();
                 string v = i + 1 < args.Length ? args[i + 1] : null;
-                if (a == "--lang" && v != null) { i++; continue; }
-                passArgs.Add(args[i]);
-                if (a == "--size" && v != null) { BufMB = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--device" && v != null) { Device = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--sample" && v != null) { SampleMs = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--verify" && v != null) { VerifySec = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--min" && v != null) { MinSamples = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--duree" && v != null) { DurationSec = int.Parse(v); passArgs.Add(v); i++; }
-                else if (a == "--nopause") NoPause = true;
-                else if (a == "--auto") AutoMode = true;
-                else if (a == "--manuel" || a == "--manual") ManualForced = true;
-                else if (a == "--noelevate") NoElevate = true;
-                else if (a == "-h" || a == "--help" || a == "/?")
-                {
-                    Console.WriteLine("VramOC [--auto | --manuel] [--lang fr|en] [--size MB(512)] [--device N(0)] [--sample ms(200)]");
-                    Console.WriteLine("       [--verify s(30)] [--min " + T("échantillons", "samples") + "(30)] [--duree s(0)] [--nopause]");
-                    return 0;
-                }
+                if (v == null) continue;
+                if (a == "--size") { BufMB = int.Parse(v); i++; }
+                else if (a == "--device") { Device = int.Parse(v); i++; }
+                else if (a == "--sample") { SampleMs = int.Parse(v); i++; }
+                else if (a == "--verify") { VerifySec = int.Parse(v); i++; }
+                else if (a == "--min") { MinSamples = int.Parse(v); i++; }
+                else if (a == "--duree" || a == "--duration") { DurationSec = int.Parse(v); i++; }
             }
             RestorePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "vramoc_offset_a_restaurer.txt");
             LastVerify = T("pas encore faite", "not done yet");
-
-            if (!AutoMode && !ManualForced && !Console.IsInputRedirected)
-            {
-                while (true)
-                {
-                    Con.SafeClear();
-                    Con.Say(T("VramOC — recherche de la limite d'overclock VRAM", "VramOC — find your VRAM overclock limit"), ConsoleColor.Cyan);
-                    Console.WriteLine();
-                    Nv.Init(null, Device);
-                    Status.Print(1);
-                    Console.WriteLine();
-                    Console.WriteLine(T("  [1] Mode MANUEL : tu montes la VRAM dans Afterburner, le programme mesure chaque palier.",
-                                        "  [1] MANUAL mode: you raise the VRAM clock in Afterburner, the program measures each step."));
-                    Console.WriteLine(T("  [2] Mode AUTO   : le programme teste tout seul les paliers et trouve l'OC idéal",
-                                        "  [2] AUTO mode  : the program tests the steps by itself and finds the best OC"));
-                    Console.WriteLine(T("                    (5 à 10 min, droits administrateur, sauvegarde possible dans Afterburner).",
-                                        "                   (5-10 min, administrator rights, can save the result to Afterburner)."));
-                    Console.WriteLine(T("  [L] Language: English", "  [L] Langue : français"));
-                    Console.WriteLine();
-                    Console.Write(T("Choix : ", "Choice: "));
-                    char k = Con.Ask("12L");
-                    if (k == 'L') { Lang.Toggle(); LastVerify = T("pas encore faite", "not done yet"); continue; }
-                    if (k == '2') { AutoMode = true; passArgs.Add("--auto"); }
-                    break;
-                }
-            }
-
-            if (AutoMode && !Admin.IsAdmin() && !NoElevate)
-            {
-                if (Admin.RelaunchElevated(passArgs)) return 0;
-                Con.Say(T("Le mode auto a besoin des droits administrateur (pour changer l'offset mémoire), et la demande a été refusée.",
-                          "Auto mode needs administrator rights (to change the memory offset), and the request was refused."), ConsoleColor.Red);
-                Con.Pause(NoPause);
-                return 1;
-            }
 
             SetConsoleCtrlHandler(CtrlHandler, true);
             int rc = 0;
@@ -218,11 +174,12 @@ namespace VramOC
             finally
             {
                 Cleanup();
+                SetConsoleCtrlHandler(CtrlHandler, false);
             }
             if (OffsetTouched)
                 Con.Say(T("ATTENTION : l'offset mémoire d'origine (" + OrigOffset + ") n'a pas pu être restauré. Redémarre le PC ou relance le mode auto.",
                           "WARNING: the original memory offset (" + OrigOffset + ") could not be restored. Reboot or run auto mode again."), ConsoleColor.Red);
-            Con.Pause(NoPause);
+            if (!Chained) Con.Pause(NoPause);
             return rc;
         }
 
@@ -260,7 +217,9 @@ namespace VramOC
 
             Con.SafeClear();
             PrintSummary();
-            if (AutoMode) OfferSave();
+            if (AutoMode && Chained)
+                ChainDaily = Interrupted ? -1 : ResultOffset > 0 ? Math.Max(0, ResultOffset - ResultFine) : 0;
+            else if (AutoMode) OfferSave();
         }
 
         static void InitCuda()
@@ -617,7 +576,7 @@ namespace VramOC
 
         // L'unité du curseur mémoire d'Afterburner n'est pas forcément celle du driver : on écrit d'abord la valeur
         // la plus prudente (moitié), on relit l'offset réellement appliqué, puis on corrige si besoin.
-        static AbCandidate MemCandidate(int target, string label)
+        internal static AbCandidate MemCandidate(int target, string label)
         {
             int written = Math.Max(1, target / 2);
             var c = new AbCandidate { Label = label };
@@ -874,8 +833,8 @@ namespace VramOC
             {
                 Con.L(string.Format(T("Étape : {0}    offset actuel : {1}    écoulé : {2}", "Step: {0}    current offset: {1}    elapsed: {2}"),
                     Phase, CurOffset == int.MinValue ? "?" : Sign(CurOffset), FormatTime(AutoTimer.Elapsed)), ConsoleColor.Yellow);
-                Con.L(T("Ne lance rien de lourd sur le GPU et ne touche pas à Afterburner. [Q] = arrêter et restaurer l'offset d'origine.",
-                        "Don't run anything heavy on the GPU and don't touch Afterburner. [Q] = stop and restore the original offset."));
+                Con.L(T("Ne lance rien de lourd sur le GPU (Afterburner est fermé, ses réglages reviennent à la fin). [Q] = arrêter et restaurer.",
+                        "Don't run anything heavy on the GPU (Afterburner is closed, its settings come back at the end). [Q] = stop and restore."));
             }
             else
             {
