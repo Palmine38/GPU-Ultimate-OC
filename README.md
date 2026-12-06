@@ -55,6 +55,6 @@ Builds `GpuOC.exe`, `OcStatus.exe` and `OcApply.exe`.
 
 `GpuOC.exe` regroupe l'OC VRAM et l'OC / undervolt du core. Le **Full auto** fait la VRAM, puis le core testé avec cet OC VRAM appliqué, et enregistre un seul profil Afterburner. Dans les réglages (`S`), deux modes d'OC :
 - **Standard (jeux)**, par défaut : charge variable façon jeu ou Time Spy (rafales, creux, pics, copies VRAM). Le réglage trouvé est plus sûr pour jouer.
-- **Stress test** : charge constante (l'ancien mode). L'OC trouvé est plus haut mais peut planter en jeu.
+- **Stress test** : charge constante. L'OC trouvé est plus haut mais peut planter en jeu.
 
 La langue se règle aussi dans ces réglages (anglais par défaut). Pas besoin de Reset dans Afterburner : le test le ferme et désapplique ses réglages, puis les réapplique à la fin. Un seul test peut tourner à la fois. Compilation : `build.bat`. À utiliser à tes risques ; joue 1 à 2 h avant de considérer un OC comme stable.
