@@ -1,4 +1,4 @@
-GPU Ultimate OC (GpuOC) — overclock VRAM + core / undervolt NVIDIA, sans rien installer
+﻿GPU Ultimate OC (GpuOC) — overclock VRAM + core / undervolt NVIDIA, sans rien installer
 (English version below)
 
 ===============================================================================
@@ -81,6 +81,8 @@ de GpuOC.
   (visible avec Ctrl+F dans Afterburner). En Full auto, le même profil contient la VRAM et le core.
 
 ---------------------------------------------------------------- Sécurité
+  - Pendant le test, ne lance rien d'autre (jeux, vidéos, navigateur, OBS...) : ça fausse les mesures.
+    Tu peux réduire la fenêtre, mais ne la ferme pas (Q = arrêter proprement).
   - Un seul test à la fois : un 2e GpuOC refuse de démarrer pendant un test, et OcApply refuse
     d'appliquer quoi que ce soit (deux tests en même temps se marchent dessus).
   - Les réglages d'origine sont restaurés à la fin, et aussi avec Q, Ctrl+C ou la fermeture de la fenêtre.
@@ -142,7 +144,8 @@ Afterburner is closed, the profile is written (a backup is made first), and Afte
 with that profile. The program then checks what was really applied. In Full auto the same profile
 holds both the VRAM and the core settings.
 
-Safety: only one test at a time (a second GpuOC refuses to start, OcApply refuses to apply during a
+Safety: during the test, don't start anything else (games, videos, browser...), it skews the
+measurements; you can minimize the window but don't close it. Only one test at a time (a second GpuOC refuses to start, OcApply refuses to apply during a
 test). Original settings are restored at the end and on Q, Ctrl+C or closing the window; restore files
 handle crashes. No need to reset Afterburner: the test closes it and un-applies its settings with a stock
 profile in a temporary slot (your profile file is put back as it was), then re-applies your startup

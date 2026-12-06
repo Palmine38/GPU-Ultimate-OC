@@ -75,6 +75,7 @@ namespace OcTools
                 return 1;
             }
 
+            if (kind != RunKind.VramManual && !BeforeTest(noPause)) return 0;
             if (!InstanceGuard.Acquire()) { InstanceGuard.SayAlreadyRunning(); Con.Pause(noPause); return 1; }
             // Tests qui changent les fréquences : les réglages d'Afterburner sont désappliqués avant, réappliqués après.
             // (La VRAM manuelle se règle justement dans Afterburner : on n'y touche pas.)
@@ -227,6 +228,33 @@ namespace OcTools
                     case 'Q': return RunKind.None;
                 }
             }
+        }
+
+        // Consignes avant un test qui mesure : tout ce qui tourne à côté sur le GPU fausse les mesures.
+        static bool BeforeTest(bool noPause)
+        {
+            Con.SafeClear();
+            Console.WriteLine();
+            Con.Say(T("  AVANT DE COMMENCER", "  BEFORE YOU START"), ConsoleColor.Yellow);
+            Con.Say("  " + new string('─', 72), ConsoleColor.DarkGray);
+            Console.WriteLine();
+            Con.Say(T("  Pendant tout le test, ne lance rien d'autre et laisse le PC tranquille :",
+                      "  For the whole test, don't start anything else and leave the PC alone:"), ConsoleColor.White);
+            Console.WriteLine(T("    - ferme les jeux, vidéos, streams, le navigateur et les logiciels de capture (OBS...) ;",
+                                "    - close games, videos, streams, the browser and capture software (OBS...);"));
+            Console.WriteLine(T("    - ne joue pas et ne lance pas de benchmark en même temps ;",
+                                "    - don't play or run a benchmark at the same time;"));
+            Console.WriteLine(T("    - laisse le PC branché sur secteur (portable) ;",
+                                "    - keep the laptop plugged in;"));
+            Console.WriteLine(T("    - tu peux réduire cette fenêtre, mais ne la ferme pas (Q = arrêter proprement).",
+                                "    - you can minimize this window, but don't close it (Q = stop cleanly)."));
+            Console.WriteLine();
+            Con.Say(T("  Sinon les mesures sont faussées et l'OC trouvé est trop bas, ou instable.",
+                      "  Otherwise the measurements are wrong and the OC found is too low, or unstable."), ConsoleColor.DarkGray);
+            Console.WriteLine();
+            if (noPause || Console.IsInputRedirected) return true;
+            Console.Write(T("  [Entrée] démarrer    [Q] annuler : ", "  [Enter] start    [Q] cancel: "));
+            return Con.Ask("\rQ") == '\r';
         }
 
         // ---- mise en forme des menus

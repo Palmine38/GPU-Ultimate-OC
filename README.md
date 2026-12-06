@@ -34,6 +34,7 @@ Builds `GpuOC.exe`, `OcStatus.exe` and `OcApply.exe`.
 ## Usage
 
 1. Run `GpuOC.exe` and pick a mode (`[1]` Full auto is recommended). No need to reset Afterburner: when the test starts, GpuOC closes it and un-applies its settings (offsets, curve) without touching your profiles. At the end it re-applies your startup settings (Afterburner startup profile, OcApply) and reopens Afterburner if it was open.
+   During the test, don't start anything else (games, videos, browser, capture software): it skews the measurements. You can minimize the window, but don't close it.
 2. When an auto mode ends, pick the setting, the Afterburner profile slot (1 to 5), and whether the profile is applied at Windows startup. The old config file is backed up first.
 
 ## Safety

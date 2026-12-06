@@ -1210,8 +1210,8 @@ namespace GpuOC
             {
                 Con.L(string.Format(T("Étape : {0}    écoulé : {1}", "Step: {0}    elapsed: {1}"), Phase,
                     ((int)AutoTimer.Elapsed.TotalMinutes).ToString("00") + ":" + AutoTimer.Elapsed.Seconds.ToString("00")), ConsoleColor.Yellow);
-                Con.L(T("Ne lance rien sur le GPU pendant le test (Afterburner est fermé, ses réglages reviennent à la fin). [Q] = arrêter et restaurer.",
-                        "Don't run anything on the GPU during the test (Afterburner is closed, its settings come back at the end). [Q] = stop and restore."));
+                Con.L(T("Ne lance rien d'autre (jeu, vidéo, navigateur) : ça fausse les mesures. Tu peux réduire la fenêtre. [Q] = arrêter et restaurer.",
+                        "Don't start anything else (game, video, browser): it skews the results. You can minimize this window. [Q] = stop and restore."), ConsoleColor.Yellow);
                 if (Settings.Gaming)
                     Con.L(T("Chaque palier : charge lourde (mesure), puis charge jeu (rafales variables, creux, pics, copies VRAM).",
                             "Each step: heavy load (measurement), then game-like load (variable bursts, idle gaps, spikes, VRAM copies)."), ConsoleColor.DarkGray);
