@@ -14,6 +14,12 @@
 
 Full details of every mode are in [LISEZMOI.txt](LISEZMOI.txt) (FR + EN).
 
+## Requirements
+
+- Windows 10 / 11, MSI Afterburner installed.
+- NVIDIA **GTX 10 series (Pascal) or newer**, desktop or laptop, with **driver 555 or newer** (the clock offsets go through NVML functions added in that driver).
+- **Auto undervolt** (and OcApply `--lock`) lock the GPU clock, which NVIDIA only allows from **GTX 16 / RTX 20 (Turing)**. On a GTX 10 card, use the overclock and VRAM modes.
+
 ## OC mode (Settings)
 
 - **Standard (gaming)**, the default. Each test step runs a heavy load (used for the measurements), then a longer **game-like load**: bursts of variable size with short gaps, like the frames of a game, scene changes, sudden full-load spikes after an idle gap, and VRAM copies checked on the GPU. Games and benchmarks such as 3DMark Time Spy don't hold full power all the time. In the gaps the GPU climbs to the top of its voltage/frequency curve, and at the next burst the sudden current draw makes the voltage drop. An OC that is "stable" under constant load (FurMark) stays power-limited, never reaches those clocks and never sees those transitions, so it can crash in Time Spy.
@@ -34,7 +40,7 @@ Builds `GpuOC.exe`, `OcStatus.exe` and `OcApply.exe`.
 ## Usage
 
 1. Run `GpuOC.exe` and pick a mode (`[1]` Full auto is recommended). No need to reset Afterburner: when the test starts, GpuOC closes it and un-applies its settings (offsets, curve) without touching your profiles. At the end it re-applies your startup settings (Afterburner startup profile, OcApply) and reopens Afterburner if it was open.
-   During the test, don't start anything else (games, videos, browser, capture software): it skews the measurements. You can minimize the window, but don't close it.
+   During the test, don't start anything else (games, videos, browser, capture software): it skews the measurements. Don't close the window, and if you're on a laptop, keep it plugged in.
 2. When an auto mode ends, pick the setting, the Afterburner profile slot (1 to 5), and whether the profile is applied at Windows startup. The old config file is backed up first.
 
 ## Safety

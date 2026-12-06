@@ -245,10 +245,10 @@ namespace OcTools
                                 "    - close games, videos, streams, the browser and capture software (OBS...);"));
             Console.WriteLine(T("    - ne joue pas et ne lance pas de benchmark en même temps ;",
                                 "    - don't play or run a benchmark at the same time;"));
-            Console.WriteLine(T("    - laisse le PC branché sur secteur (portable) ;",
-                                "    - keep the laptop plugged in;"));
-            Console.WriteLine(T("    - tu peux réduire cette fenêtre, mais ne la ferme pas (Q = arrêter proprement).",
-                                "    - you can minimize this window, but don't close it (Q = stop cleanly)."));
+            Console.WriteLine(T("    - si tu es sur un PC portable, garde-le branché sur secteur ;",
+                                "    - if you're on a laptop, please keep it plugged in;"));
+            Console.WriteLine(T("    - ne ferme pas cette fenêtre (Q = arrêter proprement).",
+                                "    - don't close this window (Q = stop cleanly)."));
             Console.WriteLine();
             Con.Say(T("  Sinon les mesures sont faussées et l'OC trouvé est trop bas, ou instable.",
                       "  Otherwise the measurements are wrong and the OC found is too low, or unstable."), ConsoleColor.DarkGray);

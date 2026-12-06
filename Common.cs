@@ -327,6 +327,9 @@ namespace OcTools
         public static string Err(int rc)
         {
             if (rc == 999) return Lang.T("NVML indisponible", "NVML unavailable");
+            // Les offsets NVML (nvmlDeviceGet/SetClockOffsets) existent depuis le driver R555.
+            if (rc == 13) return Lang.T("fonction absente : mets à jour le driver NVIDIA (555 ou plus récent)",
+                                        "function missing: update the NVIDIA driver (555 or newer)") + " (code 13)";
             try { IntPtr p = nvmlErrorString(rc); if (p != IntPtr.Zero) return Marshal.PtrToStringAnsi(p) + " (code " + rc + ")"; }
             catch { }
             return "code " + rc;

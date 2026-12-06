@@ -13,6 +13,10 @@ Un seul programme, GpuOC.exe, pour la VRAM et le core. Au lancement, choisis le 
   VRAM SEULE : [6] Auto             [7] Manuel
   [S] Réglages : mode d'OC et langue (enregistrés dans settings.ini). [Q] Quitter.
 
+Compatibilité : NVIDIA GTX 10 (Pascal) ou plus récent, fixe ou portable, driver 555 ou plus récent,
+MSI Afterburner installé. L'auto undervolt (et OcApply --lock) verrouille la fréquence : NVIDIA ne le permet
+qu'à partir des GTX 16 / RTX 20. Sur une GTX 10, utilise les modes overclock et VRAM.
+
 Pourquoi tester le core avec la VRAM OC ? L'OC mémoire prend une part du budget de puissance et charge
 le contrôleur mémoire : un core validé avec la VRAM au stock peut planter une fois les deux OC appliqués.
 
@@ -82,7 +86,7 @@ de GpuOC.
 
 ---------------------------------------------------------------- Sécurité
   - Pendant le test, ne lance rien d'autre (jeux, vidéos, navigateur, OBS...) : ça fausse les mesures.
-    Tu peux réduire la fenêtre, mais ne la ferme pas (Q = arrêter proprement).
+    Ne ferme pas la fenêtre (Q = arrêter proprement) ; sur un PC portable, garde-le branché.
   - Un seul test à la fois : un 2e GpuOC refuse de démarrer pendant un test, et OcApply refuse
     d'appliquer quoi que ce soit (deux tests en même temps se marchent dessus).
   - Les réglages d'origine sont restaurés à la fin, et aussi avec Q, Ctrl+C ou la fermeture de la fenêtre.
@@ -108,6 +112,9 @@ One program, GpuOC.exe, for both VRAM and core. Pick a mode when it starts:
   CORE ONLY: [3] Auto overclock   [4] Auto undervolt   [5] Manual
   VRAM ONLY: [6] Auto             [7] Manual
   [S] Settings: OC mode and language (saved in settings.ini; English by default). [Q] Quit.
+
+Requirements: NVIDIA GTX 10 (Pascal) or newer, desktop or laptop, driver 555 or newer, MSI Afterburner.
+Auto undervolt (and OcApply --lock) locks the clock, which NVIDIA only allows from GTX 16 / RTX 20.
 
 Why test the core with the VRAM OC? The memory OC uses part of the power budget and loads the memory
 controller: a core validated with stock VRAM can crash once both OCs are applied.
@@ -145,7 +152,7 @@ with that profile. The program then checks what was really applied. In Full auto
 holds both the VRAM and the core settings.
 
 Safety: during the test, don't start anything else (games, videos, browser...), it skews the
-measurements; you can minimize the window but don't close it. Only one test at a time (a second GpuOC refuses to start, OcApply refuses to apply during a
+measurements; don't close the window, and keep a laptop plugged in. Only one test at a time (a second GpuOC refuses to start, OcApply refuses to apply during a
 test). Original settings are restored at the end and on Q, Ctrl+C or closing the window; restore files
 handle crashes. No need to reset Afterburner: the test closes it and un-applies its settings with a stock
 profile in a temporary slot (your profile file is put back as it was), then re-applies your startup

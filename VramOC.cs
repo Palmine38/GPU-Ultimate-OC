@@ -838,8 +838,8 @@ namespace VramOC
             {
                 Con.L(string.Format(T("Étape : {0}    offset actuel : {1}    écoulé : {2}", "Step: {0}    current offset: {1}    elapsed: {2}"),
                     Phase, CurOffset == int.MinValue ? "?" : Sign(CurOffset), FormatTime(AutoTimer.Elapsed)), ConsoleColor.Yellow);
-                Con.L(T("Ne lance rien d'autre (jeu, vidéo, navigateur) : ça fausse les mesures. Tu peux réduire la fenêtre. [Q] = arrêter et restaurer.",
-                        "Don't start anything else (game, video, browser): it skews the results. You can minimize this window. [Q] = stop and restore."), ConsoleColor.Yellow);
+                Con.L(T("Ne lance rien d'autre (jeu, vidéo, navigateur) : ça fausse les mesures. [Q] = arrêter et restaurer.",
+                        "Don't start anything else (game, video, browser): it skews the results. [Q] = stop and restore."), ConsoleColor.Yellow);
             }
             else
             {
