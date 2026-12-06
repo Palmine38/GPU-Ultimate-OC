@@ -242,6 +242,15 @@ namespace OcTools
         [DllImport(D)] static extern int nvmlDeviceSetClockOffsets(IntPtr dev, ref NvmlClockOffset o);
         [DllImport(D)] static extern int nvmlDeviceSetGpuLockedClocks(IntPtr dev, uint minMHz, uint maxMHz);
         [DllImport(D)] static extern int nvmlDeviceResetGpuLockedClocks(IntPtr dev);
+        [DllImport(D)] static extern int nvmlSystemGetDriverVersion(byte[] v, uint len);
+
+        // Version du driver ("581.57"), ou null.
+        public static string DriverVersion()
+        {
+            if (!ok) return null;
+            try { var b = new byte[80]; return nvmlSystemGetDriverVersion(b, (uint)b.Length) == 0 ? Cu.Str(b) : null; }
+            catch { return null; }
+        }
 
         public const int CLK_GRAPHICS = 0, CLK_MEM = 2;
         const uint OffsetV1 = 24 | (1u << 24);

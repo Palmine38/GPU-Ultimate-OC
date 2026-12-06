@@ -172,8 +172,101 @@ namespace OcTools
             return true;
         }
 
+        // ---- prérequis, détectés une fois pour le menu
+        class Req
+        {
+            public string Gpu = "?", Driver;
+            public int CcMajor = -1, CcMinor;
+            public bool Nvidia, Offsets, Afterburner;
+            public bool Gen10 { get { return CcMajor >= 6; } }          // Pascal (GTX 10) ou plus récent
+            public bool Lock { get { return CcMajor >= 7; } }           // verrouillage de fréquence : Volta/Turing (GTX 16 / RTX 20) et +
+            public bool DriverOk
+            {
+                get
+                {
+                    int maj;
+                    return Driver != null && int.TryParse(Driver.Split('.')[0], out maj) && maj >= 555;
+                }
+            }
+        }
+        static Req req;
+
+        static Req Detect(int device)
+        {
+            var r = new Req();
+            try
+            {
+                int dev;
+                if (Cu.cuInit(0) == 0 && Cu.cuDeviceGet(out dev, device) == 0)
+                {
+                    r.Nvidia = true;
+                    var nb = new byte[256];
+                    if (Cu.cuDeviceGetName(nb, nb.Length, dev) == 0) r.Gpu = Cu.Str(nb);
+                    Cu.cuDeviceGetAttribute(out r.CcMajor, 75, dev);   // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
+                    Cu.cuDeviceGetAttribute(out r.CcMinor, 76, dev);
+                }
+            }
+            catch { }
+            Nv.Init(null, device);
+            r.Driver = Nv.DriverVersion();
+            int o, mn, mx;
+            r.Offsets = Nv.GetOffset(Nv.CLK_GRAPHICS, out o, out mn, out mx) == 0;
+            Nv.Shutdown();
+            r.Afterburner = Afterburner.Dir != null;
+            return r;
+        }
+
+        static string Arch(int major, int minor)
+        {
+            if (major < 0) return "?";
+            if (major == 6) return "Pascal";
+            if (major == 7) return minor >= 5 ? "Turing" : "Volta";
+            if (major == 8) return minor >= 9 ? "Ada" : "Ampere";
+            if (major == 9) return "Hopper";
+            if (major >= 10) return "Blackwell";
+            return "Maxwell";
+        }
+
+        // Ligne "Requis : a · b · c" sous une option : verte si tout est bon, sinon rouge avec ce qui manque.
+        static void Needs(bool admin, bool lockClk, bool afterburner)
+        {
+            var need = new List<string>();
+            var missing = new List<string>();
+            Action<bool, string> add = (okk, s) => { need.Add(s); if (!okk) missing.Add(s); };
+            if (lockClk) add(req.Lock, T("GTX 16 / RTX 20 ou +", "GTX 16 / RTX 20 or newer"));
+            else if (admin) add(req.Gen10, T("GTX 10 ou +", "GTX 10 or newer"));
+            if (admin) add(req.DriverOk && req.Offsets, T("driver 555+", "driver 555+"));
+            if (afterburner) add(req.Afterburner, "MSI Afterburner");
+            if (admin) need.Add(T("droits admin", "admin rights"));
+            string line = T("Requis : ", "Requires: ") + string.Join("  ·  ", need);
+            if (missing.Count == 0) Con.Say("         " + line + "   " + T("[OK]", "[OK]"), ConsoleColor.DarkGreen);
+            else Con.Say("         " + line + "   " + T("[manque : ", "[missing: ") + string.Join(", ", missing) + "]", ConsoleColor.Red);
+        }
+
+        static void ReqSection()
+        {
+            Section(T("PRÉREQUIS", "REQUIREMENTS"), null);
+            Action<bool, string, string> line = (okk, label, val) =>
+            {
+                Console.ForegroundColor = okk ? ConsoleColor.Green : ConsoleColor.Red;
+                Console.Write("    " + (okk ? "[OK]" : "[X] ") + "  ");
+                Console.ForegroundColor = ConsoleColor.Gray;
+                Console.Write(label.PadRight(18));
+                Console.ForegroundColor = ConsoleColor.DarkGray;
+                Console.WriteLine(val);
+                Console.ResetColor();
+            };
+            line(req.Nvidia && req.Gen10, "GPU", req.Gpu + "  (" + Arch(req.CcMajor, req.CcMinor) + ")" +
+                 (req.Nvidia && !req.Gen10 ? T("  -> GTX 10 ou + requise", "  -> GTX 10 or newer required") : ""));
+            line(req.DriverOk && req.Offsets, T("Driver NVIDIA", "NVIDIA driver"), (req.Driver ?? "?") +
+                 (!req.DriverOk ? T("  -> mets à jour (555 ou +)", "  -> update it (555 or newer)") : ""));
+            line(req.Afterburner, "MSI Afterburner", req.Afterburner ? T("installé", "installed")
+                                                                     : T("non installé (nécessaire pour enregistrer l'OC)", "not installed (needed to save the OC)"));
+        }
+
         static RunKind Menu(int device)
         {
+            if (req == null) req = Detect(device);
             while (true)
             {
                 Con.SafeClear();
@@ -189,25 +282,34 @@ namespace OcTools
                                          : T("  (charge constante : peut être instable en jeu)", "  (constant load: may be unstable in games)")),
                         Settings.Gaming ? ConsoleColor.Green : ConsoleColor.Yellow);
 
+                ReqSection();
+
                 Section(T("FULL AUTO", "FULL AUTO"), T("VRAM puis core, un seul profil Afterburner (recommandé)",
                                                        "VRAM then core, one Afterburner profile (recommended)"));
                 Opt('1', T("OC VRAM + OVERCLOCK core", "VRAM OC + core OVERCLOCK"), T("15 à 20 min", "15-20 min"));
+                Needs(true, false, true);
                 Console.WriteLine();
                 Opt('2', T("OC VRAM + UNDERVOLT core", "VRAM OC + core UNDERVOLT"), T("18 à 25 min", "18-25 min"));
                 Note(T("moins de conso et de chauffe, puis plus de perf à conso égale",
                        "less power and heat, then more performance at the same power"));
+                Needs(true, true, true);
 
                 Section(T("CORE SEUL", "CORE ONLY"), null);
                 Opt('3', T("Auto overclock", "Auto overclock"), null);
+                Needs(true, false, true);
                 Console.WriteLine();
                 Opt('4', T("Auto undervolt", "Auto undervolt"), null);
+                Needs(true, true, true);
                 Console.WriteLine();
                 Opt('5', T("Manuel", "Manual"), T("flèches, test en continu", "arrow keys, continuous test"));
+                Needs(true, false, true);
 
                 Section(T("VRAM SEULE", "VRAM ONLY"), null);
                 Opt('6', T("Auto", "Auto"), null);
+                Needs(true, false, true);
                 Console.WriteLine();
                 Opt('7', T("Manuel", "Manual"), T("tu montes la VRAM dans Afterburner", "you raise the VRAM clock in Afterburner"));
+                Needs(false, false, true);
 
                 Console.WriteLine();
                 Rule();
