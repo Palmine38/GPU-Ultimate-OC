@@ -171,8 +171,6 @@ namespace OcTools
         {
             while (true)
             {
-                // Le menu fait ~35 lignes : agrandit la fenêtre si possible (console classique ; sans effet dans Terminal).
-                try { if (Console.WindowHeight < 42) Console.WindowHeight = Math.Min(42, Console.LargestWindowHeight); } catch { }
                 Con.SafeClear();
                 Console.WriteLine();
                 Con.Say(T("  GpuOC — overclock VRAM + core / undervolt NVIDIA", "  GpuOC — NVIDIA VRAM + core overclock / undervolt"), ConsoleColor.Cyan);
@@ -206,6 +204,7 @@ namespace OcTools
                 Console.WriteLine();
                 Opt('7', T("Manuel", "Manual"), T("tu montes la VRAM dans Afterburner", "you raise the VRAM clock in Afterburner"));
 
+                Console.WriteLine();
                 Rule();
                 Opt('S', T("Réglages", "Settings"), T("mode d'OC, langue", "OC mode, language"));
                 Opt('Q', T("Quitter", "Quit"), null);
@@ -228,9 +227,9 @@ namespace OcTools
         }
 
         // ---- mise en forme des menus
+        // Trait collé à ce qui précède (titre), une ligne vide après.
         static void Rule()
         {
-            Console.WriteLine();
             Con.Say("  " + new string('─', 72), ConsoleColor.DarkGray);
             Console.WriteLine();
         }
@@ -243,7 +242,6 @@ namespace OcTools
             if (sub != null) { Console.ForegroundColor = ConsoleColor.DarkGray; Console.Write("  —  " + sub); }
             Console.WriteLine();
             Console.ResetColor();
-            Console.WriteLine();
         }
 
         // "    [1]  Libellé ................ note"
@@ -269,20 +267,18 @@ namespace OcTools
                 Con.Say(T("  Réglages", "  Settings"), ConsoleColor.Cyan);
                 Rule();
                 Opt('1', T("Mode d'OC : ", "OC mode:  ") + Settings.ModeName, null);
-                Console.WriteLine();
                 Note(T("Standard (jeux) : chaque palier alterne charge lourde et charge « jeu » variable",
                        "Standard (gaming): each step mixes heavy load and a variable game-like load"));
                 Note(T("(rafales, creux, pics brutaux, copies VRAM), comme Time Spy ou un jeu.",
                        "(bursts, idle gaps, sudden spikes, VRAM copies), like Time Spy or a game."));
                 Note(T("Réglage plus sûr pour jouer.", "Safer setting for gaming."));
-                Console.WriteLine();
                 Note(T("Stress test : charge constante uniquement (ancien mode, façon FurMark).",
                        "Stress test: constant load only (previous mode, FurMark-like)."));
                 Note(T("Trouve un OC plus haut, mais qui peut planter dans un jeu ou un benchmark.",
                        "Finds a higher OC that may crash in a game or a benchmark."));
                 Console.WriteLine();
-                Console.WriteLine();
                 Opt('2', T("Langue :   Français", "Language: English"), null);
+                Console.WriteLine();
                 Rule();
                 Con.Say(T("  [Entrée]  retour", "  [Enter]   back"), ConsoleColor.Gray);
                 Console.WriteLine();
