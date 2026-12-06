@@ -359,7 +359,33 @@ namespace OcTools
             Console.ResetColor();
         }
 
-        public static void SafeClear() { try { Console.Clear(); } catch (IOException) { } PrevLines = 0; }
+        [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int h);
+        [DllImport("kernel32.dll")] static extern bool GetConsoleMode(IntPtr h, out uint mode);
+        [DllImport("kernel32.dll")] static extern bool SetConsoleMode(IntPtr h, uint mode);
+        static int vt = -1; // -1 = pas encore testé, 0 = non, 1 = séquences VT actives
+
+        // Efface l'écran ET l'historique de défilement : sinon, dans Windows Terminal, un menu plus haut que la fenêtre
+        // laisse son début dans l'historique et il s'empile à chaque retour au menu.
+        public static void SafeClear()
+        {
+            try { Console.Clear(); } catch (IOException) { }
+            if (vt < 0)
+            {
+                vt = 0;
+                try
+                {
+                    if (!Console.IsOutputRedirected)
+                    {
+                        IntPtr h = GetStdHandle(-11);
+                        uint m;
+                        if (GetConsoleMode(h, out m) && SetConsoleMode(h, m | 0x0004)) vt = 1; // ENABLE_VIRTUAL_TERMINAL_PROCESSING
+                    }
+                }
+                catch { }
+            }
+            if (vt == 1) { try { Console.Write("\x1b[3J\x1b[H"); } catch { } }
+            PrevLines = 0;
+        }
 
         public static void Pause(bool noPause)
         {
